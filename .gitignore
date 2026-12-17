@@ -1,0 +1,33 @@
+# Entorno virtual y cachés de Python
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+dist/
+build/
+
+# Variables de entorno y secretos
+.env
+.env.*
+!.env.example
+
+# Datos reales del usuario (privacidad estricta)
+data/profile.json
+data/master_cv.json
+data/inbox/*
+data/archive/*
+data/tracker/*
+outputs/*
+!outputs/drafts/
+!outputs/cv/
+outputs/drafts/*
+outputs/cv/*
+
+# Permitir explícitamente plantillas ficticias y marcadores de estructura
+!.gitkeep
+!*.example.json
+!*.example.md

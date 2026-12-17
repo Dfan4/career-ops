@@ -1,0 +1,253 @@
+"""Unified command-line interface: python -m career_ops.cli."""
+
+from __future__ import annotations
+
+import argparse
+from datetime import date
+import json
+from pathlib import Path
+import sys
+
+from career_ops.models import EvaluationResult
+from career_ops.service import (
+    evaluate_inbox,
+    evaluate_offer_file,
+    get_market_report,
+    get_status,
+    update_application,
+)
+
+
+def _format_evaluation(result: EvaluationResult, *, dry_run: bool) -> str:
+    b = result.breakdown
+    mode_tag = " [DRY-RUN]" if dry_run else ""
+    lines = [
+        f"=== {result.offer.title or 'Sin titulo'} @ {result.offer.company or 'Empresa desconocida'}{mode_tag} ===",
+        f"Offer ID       : {result.offer.offer_id}",
+        f"Recomendacion  : {result.recommendation} ({result.score}/100)",
+        (
+            f"Desglose       : Rol {b.role_score}/35 | Skills {b.skills_score}/35 | "
+            f"Ubicacion {b.location_score}/15 | Exp {b.experience_score}/15 | "
+            f"Bonus +{b.company_bonus}/8"
+        ),
+        f"Empresa        : {result.company_type} — {result.company_reason}",
+        f"Roles          : {', '.join(result.matched_roles) or 'Ninguno'}",
+        f"Skills OK      : {', '.join(result.matched_skills) or 'Ninguna'}",
+        f"Gaps           : {', '.join(result.missing_skills) or 'Ninguno'}",
+    ]
+    if result.red_flags:
+        lines.append("Alertas rojas  :")
+        for rf in result.red_flags:
+            lines.append(f"  - {rf}")
+    if result.warnings:
+        lines.append("Avisos         :")
+        for w in result.warnings:
+            lines.append(f"  - {w}")
+    if result.clarification_questions:
+        lines.append("Dudas (HITL)   :")
+        for q in result.clarification_questions:
+            lines.append(f"  - {q}")
+    if not dry_run:
+        lines.append(f"Archivo        : {result.archive_path}")
+        lines.append(f"Ficha          : {result.draft_path}")
+        lines.append(f"CV ATS HTML    : {result.cv_html_path or 'No generado (oferta descartada o sin master_cv)'}")
+    return "\n".join(lines)
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="python -m career_ops.cli",
+        description="career-ops: asistente local determinista Human-in-the-Loop para candidaturas.",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    # evaluate
+    p_eval = sub.add_parser(
+        "evaluate",
+        help="Evalua una oferta (.md) o un directorio inbox (ignora *.example.md en directorios).",
+    )
+    p_eval.add_argument(
+        "target",
+        nargs="?",
+        default=None,
+        help="Ruta a un archivo .md o directorio (por defecto data/inbox/).",
+    )
+    p_eval.add_argument("--base-dir", type=Path, default=None, help="Directorio raiz del workspace.")
+    p_eval.add_argument("--profile", type=Path, default=None, help="Ruta a profile.json.")
+    p_eval.add_argument("--master-cv", type=Path, default=None, help="Ruta a master_cv.json.")
+    p_eval.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Evalua sin escribir en archive/, tracker/, outputs/drafts/ ni outputs/cv/.",
+    )
+    p_eval.add_argument(
+        "--include-examples",
+        action="store_true",
+        help="Al escanear un directorio, incluir tambien archivos *.example.md.",
+    )
+    p_eval.add_argument(
+        "--json",
+        dest="output_json",
+        action="store_true",
+        help="Imprime el resultado estructurado en formato JSON.",
+    )
+
+    # status
+    p_status = sub.add_parser(
+        "status",
+        help="Muestra el estado del tracker y el cupo semanal de candidaturas.",
+    )
+    p_status.add_argument("--base-dir", type=Path, default=None, help="Directorio raiz del workspace.")
+    p_status.add_argument("--tracker", type=Path, default=None, help="Ruta a applications.csv.")
+    p_status.add_argument("--weekly-limit", type=int, default=None, help="Tope semanal (defecto perfil o 10).")
+
+    # update
+    p_update = sub.add_parser(
+        "update",
+        help="Actualiza campos manuales de una candidatura (estado, fecha_envio, cv_version, notas).",
+    )
+    p_update.add_argument("offer_id", help="Identificador determinista de la oferta.")
+    p_update.add_argument("--estado", default=None, help="Nuevo estado (ej. enviada, entrevista, descartada).")
+    p_update.add_argument("--fecha-envio", dest="fecha_envio", default=None, help="Fecha de envio YYYY-MM-DD.")
+    p_update.add_argument(
+        "--today",
+        action="store_true",
+        help="Asigna la fecha de hoy (YYYY-MM-DD) a fecha_envio.",
+    )
+    p_update.add_argument("--cv-version", dest="cv_version", default=None, help="Etiqueta o ruta de CV enviado.")
+    p_update.add_argument("--notas", default=None, help="Notas manuales de seguimiento.")
+    p_update.add_argument("--base-dir", type=Path, default=None, help="Directorio raiz del workspace.")
+    p_update.add_argument("--tracker", type=Path, default=None, help="Ruta a applications.csv.")
+
+    # market
+    p_market = sub.add_parser(
+        "market",
+        help="Radiografia de mercado: ranking de skills mas pedidas y gaps mas frecuentes.",
+    )
+    p_market.add_argument("--base-dir", type=Path, default=None, help="Directorio raiz del workspace.")
+    p_market.add_argument("--tracker", type=Path, default=None, help="Ruta a applications.csv.")
+    p_market.add_argument("--top", type=int, default=15, help="Numero maximo de skills a mostrar.")
+
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = _build_parser()
+    args = parser.parse_args(argv)
+
+    try:
+        if args.command == "evaluate":
+            base_dir = args.base_dir or Path.cwd()
+            if args.target is None:
+                results = evaluate_inbox(
+                    base_dir=base_dir,
+                    profile_path=args.profile,
+                    master_cv_path=args.master_cv,
+                    dry_run=args.dry_run,
+                    include_examples=args.include_examples,
+                )
+            else:
+                target_path = Path(args.target)
+                if not target_path.is_absolute():
+                    candidate = base_dir / target_path
+                    if candidate.exists():
+                        target_path = candidate
+                if target_path.is_dir():
+                    results = evaluate_inbox(
+                        inbox_dir=target_path,
+                        base_dir=base_dir,
+                        profile_path=args.profile,
+                        master_cv_path=args.master_cv,
+                        dry_run=args.dry_run,
+                        include_examples=args.include_examples,
+                    )
+                else:
+                    results = [
+                        evaluate_offer_file(
+                            target_path,
+                            base_dir=base_dir,
+                            profile_path=args.profile,
+                            master_cv_path=args.master_cv,
+                            dry_run=args.dry_run,
+                        )
+                    ]
+
+            if args.output_json:
+                print(json.dumps([r.to_dict() for r in results], ensure_ascii=False, indent=2))
+            elif not results:
+                print("No se encontraron ofertas .md para evaluar.")
+            else:
+                for idx, res in enumerate(results):
+                    if idx > 0:
+                        print()
+                    print(_format_evaluation(res, dry_run=args.dry_run))
+            return 0
+
+        if args.command == "status":
+            st = get_status(
+                base_dir=args.base_dir,
+                tracker_path=args.tracker,
+                weekly_limit=args.weekly_limit,
+            )
+            q = st.quota
+            print(f"Tracker        : {st.tracker_path}")
+            print(f"Total ofertas  : {st.total_offers}")
+            print(
+                f"Cupo semanal   : {q.sent_this_week}/{q.weekly_limit} "
+                f"(semana {q.week_start} a {q.week_end}, restantes: {q.remaining})"
+            )
+            if q.quota_reached:
+                print("AVISO          : Has alcanzado o superado el tope semanal de candidaturas.")
+            print(f"Por recomend.  : {st.by_recommendation or {}}")
+            print(f"Por estado     : {st.by_estado or {}}")
+            return 0
+
+        if args.command == "update":
+            fecha_val = date.today().isoformat() if args.today else args.fecha_envio
+            if all(v is None for v in (args.estado, fecha_val, args.cv_version, args.notas)):
+                parser.error("Debes especificar al menos un campo a actualizar (--estado, --fecha-envio, --today, --cv-version o --notas).")
+            rec = update_application(
+                args.offer_id,
+                estado=args.estado,
+                fecha_envio=fecha_val,
+                cv_version=args.cv_version,
+                notas=args.notas,
+                base_dir=args.base_dir,
+                tracker_path=args.tracker,
+            )
+            print(
+                f"Actualizada {rec.offer_id}: estado={rec.estado}, "
+                f"fecha_envio={rec.fecha_envio or '-'}, cv_version={rec.cv_version or '-'}, "
+                f"notas={rec.notas or '-'}"
+            )
+            return 0
+
+        if args.command == "market":
+            report = get_market_report(
+                base_dir=args.base_dir,
+                tracker_path=args.tracker,
+                top_n=args.top,
+            )
+            print(f"Ofertas analizadas: {report.total_offers}")
+            print("\nTop skills mas demandadas:")
+            if not report.top_demanded_skills:
+                print("  (sin datos todavia)")
+            for item in report.top_demanded_skills:
+                print(f"  - {item.skill}: {item.count} ({item.percentage}%)")
+
+            print("\nTop gaps mas frecuentes:")
+            if not report.top_missing_skills:
+                print("  (sin gaps registrados)")
+            for item in report.top_missing_skills:
+                print(f"  - {item.skill}: {item.count} ({item.percentage}%)")
+            return 0
+
+    except (FileNotFoundError, KeyError, ValueError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

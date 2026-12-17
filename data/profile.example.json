@@ -1,0 +1,198 @@
+{
+  "candidate_name": "Candidato Ejemplo",
+  "location": {
+    "target_cities": ["madrid", "comunidad de madrid", "alcobendas", "las rozas", "pozuelo", "getafe", "tres cantos", "boadilla"],
+    "preferred_modality": "hibrido",
+    "allow_remote_spain": true
+  },
+  "experience": {
+    "optimal_max_years": 2,
+    "viable_max_years": 3
+  },
+  "weekly_quota": 10,
+  "allowed_languages": ["espanol", "castellano", "spanish", "ingles", "english"],
+  "target_roles": [
+    {
+      "name": "Junior Data Analyst",
+      "track": "data_bi",
+      "keywords": ["data analyst", "analista de datos", "junior data analyst", "analytics analyst", "business analyst"]
+    },
+    {
+      "name": "BI & Reporting",
+      "track": "data_bi",
+      "keywords": ["business intelligence", "bi analyst", "bi & reporting", "reporting analyst", "power bi", "tableau", "dashboards", "cuadros de mando"]
+    },
+    {
+      "name": "Risk Analytics",
+      "track": "risk_audit",
+      "keywords": ["risk analytics", "risk analyst", "analista de riesgos", "credit risk", "operational risk", "model risk", "riesgo operacional", "riesgo de credito"]
+    },
+    {
+      "name": "Business Risk / Risk Audit Analyst",
+      "track": "risk_audit",
+      "keywords": ["business risk", "risk audit", "risk audit analyst", "internal controls", "control interno", "it risk", "data risk", "compliance analytics", "auditoria de riesgos", "riesgos y control"]
+    },
+    {
+      "name": "Junior AI / Data Consultant",
+      "track": "ai_consulting",
+      "keywords": ["ai consultant", "data consultant", "consultor de datos", "consultor ia", "genai", "generative ai", "analytics consultant", "data & ai"]
+    },
+    {
+      "name": "Operations & Automation",
+      "track": "ops_automation",
+      "keywords": ["operations analyst", "business operations", "process automation", "automatizacion de procesos", "operations & automation", "rpa", "power automate", "eficiencia operativa"]
+    },
+    {
+      "name": "Graduate Programs",
+      "track": "graduate",
+      "keywords": ["graduate program", "programa graduate", "graduado", "early careers", "junior talent", "trainee", "young talent"]
+    }
+  ],
+  "core_skills": {
+    "SQL": ["sql", "postgresql", "mysql", "tsql", "t-sql", "sql server", "bigquery", "snowflake"],
+    "Python": ["python", "pandas", "numpy", "jupyter"],
+    "Power BI": ["power bi", "powerbi", "dax", "power query"],
+    "Excel": ["excel", "excel avanzado", "vba", "macros", "tablas dinamicas"],
+    "ETL / Data Prep": ["etl", "elt", "limpieza de datos", "data cleaning", "data quality", "calidad del dato", "modelado de datos"],
+    "Reporting & KPIs": ["kpi", "kpis", "reporting", "dashboards", "cuadros de mando", "visualizacion de datos", "data visualization"],
+    "Automatización": ["automatizacion", "automation", "power automate", "workflows", "scripting", "rpa"],
+    "Riesgos & Control": ["gestion de riesgos", "risk management", "risk analytics", "controles internos", "control interno", "business risk", "risk audit"]
+  },
+  "secondary_skills": {
+    "Tableau": ["tableau"],
+    "Git": ["git", "github", "gitlab"],
+    "Estadística": ["estadistica", "statistics", "analisis estadistico", "forecasting", "modelos predictivos"],
+    "IA Generativa / LLM": ["llm", "genai", "ia generativa", "generative ai", "prompt engineering", "agentes ia", "rag"],
+    "APIs": ["api", "apis", "rest api", "json"]
+  },
+  "preferred_companies": [
+    "Santander",
+    "BBVA",
+    "CaixaBank",
+    "ING",
+    "Bankinter",
+    "Revolut",
+    "N26",
+    "Stripe",
+    "Adyen",
+    "Trade Republic",
+    "PayPal",
+    "Visa",
+    "Mastercard",
+    "Amex",
+    "American Express",
+    "Repsol",
+    "Iberdrola",
+    "Telefonica",
+    "Telefónica",
+    "Amadeus",
+    "Roche",
+    "Novartis",
+    "Pfizer",
+    "Sanitas"
+  ],
+  "big_company_signals": [
+    "multinacional",
+    "ibex",
+    "ibex 35",
+    "fortune 500",
+    "presencia internacional",
+    "global",
+    "graduate program",
+    "programa graduate",
+    "lider mundial",
+    "compania global",
+    "alcance internacional"
+  ],
+  "whitelisted_consultancies": [
+    "EY",
+    "Deloitte",
+    "Accenture",
+    "NTT Data",
+    "Management Solutions",
+    "Oliver Wyman",
+    "Nfoque"
+  ],
+  "whitelisted_consultancy_aliases": {
+    "EY": ["ey", "ernst & young", "ernst and young"],
+    "Deloitte": ["deloitte"],
+    "Accenture": ["accenture"],
+    "NTT Data": ["ntt data", "nttdata"],
+    "Management Solutions": ["management solutions"],
+    "Oliver Wyman": ["oliver wyman"],
+    "Nfoque": ["nfoque", "nfoque advisory", "nfoque advisory services"]
+  },
+  "whitelisted_consulting_areas": [
+    "datos",
+    "data",
+    "analytics",
+    "analitica",
+    "business intelligence",
+    "bi",
+    "ia",
+    "ai",
+    "inteligencia artificial",
+    "genai",
+    "machine learning",
+    "automatizacion",
+    "automation",
+    "rpa",
+    "riesgos",
+    "risk",
+    "risk analytics",
+    "business risk",
+    "risk audit",
+    "data & ai"
+  ],
+  "blocked_consultancies": [
+    "PwC",
+    "PricewaterhouseCoopers",
+    "KPMG",
+    "Capgemini",
+    "Indra",
+    "Minsait",
+    "Sopra Steria",
+    "Atos",
+    "Eviden",
+    "Inetum",
+    "Alten",
+    "CGI",
+    "DXC",
+    "Babel",
+    "Viewnext",
+    "Devoteam",
+    "TCS",
+    "Tata Consultancy Services",
+    "Infosys",
+    "Wipro",
+    "Cognizant",
+    "HCL",
+    "Randstad",
+    "Adecco",
+    "Manpower",
+    "Hays",
+    "Michael Page",
+    "Page Personnel",
+    "Robert Walters"
+  ],
+  "consulting_generic_signals": [
+    "consultora tecnologica",
+    "consultora de negocio",
+    "consultora estrategica",
+    "firma de consultoria",
+    "empresa de consultoria",
+    "outsourcing",
+    "ett",
+    "empresa de trabajo temporal",
+    "staff augmentation",
+    "body shopping",
+    "proyecto en cliente final",
+    "asignacion en cliente"
+  ],
+  "scoring": {
+    "apply_now_min_score": 75,
+    "adapt_cv_min_score": 50,
+    "max_bonus_points": 8,
+    "max_gaps_for_apply_now": 2
+  }
+}
