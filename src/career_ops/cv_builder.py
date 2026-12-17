@@ -198,6 +198,51 @@ def _select_verified_sections(
     return selected_experiences, selected_projects, used_bullets, used_chars
 
 
+DEFAULT_CV_LANGUAGE = "en"
+
+_CV_LABELS: dict[str, dict[str, str]] = {
+    "en": {
+        "lang": "en",
+        "default_candidate": "Candidate",
+        "summary": "Professional Summary",
+        "experience": "Experience",
+        "projects": "Relevant Projects",
+        "skills": "Technical Skills",
+        "education": "Education",
+        "certs_and_langs": "Certifications & Languages",
+        "certifications": "Certifications",
+        "languages": "Languages",
+    },
+    "es": {
+        "lang": "es",
+        "default_candidate": "Candidato",
+        "summary": "Perfil Profesional",
+        "experience": "Experiencia",
+        "projects": "Proyectos Relevantes",
+        "skills": "Skills Técnicas",
+        "education": "Educación",
+        "certs_and_langs": "Certificaciones e Idiomas",
+        "certifications": "Certificaciones",
+        "languages": "Idiomas",
+    },
+}
+
+
+def _resolve_language(master_cv: dict[str, Any], language: str | None = None) -> str:
+    """Resolve CV HTML language ('en' or 'es'), defaulting to 'en'."""
+    raw = (
+        language
+        if language is not None and str(language).strip()
+        else master_cv.get("language")
+    )
+    if isinstance(raw, str):
+        normalized = raw.strip().lower().replace("_", "-")
+        primary = normalized.split("-", 1)[0]
+        if primary in _CV_LABELS:
+            return primary
+    return DEFAULT_CV_LANGUAGE
+
+
 def render_ats_html(
     master_cv: dict[str, Any],
     *,
@@ -206,10 +251,15 @@ def render_ats_html(
     summary: str,
     selected_experiences: list[dict[str, Any]],
     selected_projects: list[dict[str, Any]],
+    language: str | None = None,
 ) -> str:
     """Render a sober, single-column ATS-compliant 1-page A4 HTML resume."""
+    lang_code = _resolve_language(master_cv, language=language)
+    labels = _CV_LABELS[lang_code]
+
     cand = master_cv.get("candidate", {})
-    full_name = escape(str(cand.get("full_name", "Candidato")))
+    raw_full_name = str(cand.get("full_name") or "").strip() or labels["default_candidate"]
+    full_name = escape(raw_full_name)
     contact_parts = [
         str(cand.get(k, "")).strip()
         for k in ("location", "email", "phone", "linkedin", "github")
@@ -286,12 +336,22 @@ def render_ats_html(
     certs_section = ""
     if certs or langs:
         extras: list[str] = []
-        if certs:
-            extras.append(f"        <li><strong>Certificaciones:</strong> {' · '.join(certs)}</li>")
-        if langs:
-            extras.append(f"        <li><strong>Idiomas:</strong> {' · '.join(langs)}</li>")
+        if certs and langs:
+            certs_heading = labels["certs_and_langs"]
+            extras.append(
+                f"        <li><strong>{labels['certifications']}:</strong> {' · '.join(certs)}</li>"
+            )
+            extras.append(
+                f"        <li><strong>{labels['languages']}:</strong> {' · '.join(langs)}</li>"
+            )
+        elif certs:
+            certs_heading = labels["certifications"]
+            extras.append(f"        <li>{' · '.join(certs)}</li>")
+        else:
+            certs_heading = labels["languages"]
+            extras.append(f"        <li>{' · '.join(langs)}</li>")
         certs_section = f"""    <section>
-      <h2>Certificaciones e Idiomas</h2>
+      <h2>{certs_heading}</h2>
       <ul class="compact-list">
 {chr(10).join(extras)}
       </ul>
@@ -300,12 +360,12 @@ def render_ats_html(
     projects_section = ""
     if proj_blocks:
         projects_section = f"""    <section>
-      <h2>Proyectos Relevantes</h2>
+      <h2>{labels["projects"]}</h2>
 {chr(10).join(proj_blocks)}
     </section>"""
 
     return f"""<!DOCTYPE html>
-<html lang="es">
+<html lang="{labels['lang']}">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -423,26 +483,26 @@ def render_ats_html(
     </header>
 
     <section>
-      <h2>Perfil Profesional</h2>
+      <h2>{labels["summary"]}</h2>
       <p class="summary">{escape(summary)}</p>
     </section>
 
     <section>
-      <h2>Experiencia</h2>
+      <h2>{labels["experience"]}</h2>
 {chr(10).join(exp_blocks)}
     </section>
 
 {projects_section}
 
     <section>
-      <h2>Skills Técnicas</h2>
+      <h2>{labels["skills"]}</h2>
       <ul class="compact-list">
 {chr(10).join(skills_items)}
       </ul>
     </section>
 
     <section>
-      <h2>Educación</h2>
+      <h2>{labels["education"]}</h2>
 {chr(10).join(edu_blocks)}
     </section>
 
@@ -459,6 +519,7 @@ def build_tailored_cv(
     *,
     budget: CVPageBudget | None = None,
     output_dir: Path | None = None,
+    language: str | None = None,
 ) -> BuiltCV | None:
     """Build a 1-page ATS HTML CV strictly from verified master_cv items.
 
@@ -498,6 +559,7 @@ def build_tailored_cv(
         summary=summary,
         selected_experiences=selected_exps,
         selected_projects=selected_projs,
+        language=language,
     )
 
     html_path: Path | None = None
