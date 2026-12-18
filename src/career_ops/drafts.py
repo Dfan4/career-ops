@@ -4,7 +4,20 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from career_ops.models import EvaluationResult
+from career_ops.models import AI_STATUS_OK, EvaluationResult
+
+
+def _format_tokens_label(in_tok: int | None, out_tok: int | None, tot_tok: int | None) -> str:
+    if in_tok is None and out_tok is None and tot_tok is None:
+        return "n/d"
+    parts: list[str] = []
+    if in_tok is not None:
+        parts.append(f"in={in_tok}")
+    if out_tok is not None:
+        parts.append(f"out={out_tok}")
+    if tot_tok is not None:
+        parts.append(f"total={tot_tok}")
+    return ", ".join(parts)
 
 
 def render_draft_markdown(result: EvaluationResult) -> str:
@@ -14,6 +27,12 @@ def render_draft_markdown(result: EvaluationResult) -> str:
 
     archive_ref = str(result.archive_path) if result.archive_path else "*(no archivada / dry-run)*"
     cv_ref = str(result.cv_html_path) if result.cv_html_path else "*(no generado)*"
+    if result.cv_pdf_path:
+        cv_pdf_ref = f"`{result.cv_pdf_path}`"
+    elif result.cv_pdf_warning:
+        cv_pdf_ref = f"*(no generado — {result.cv_pdf_warning})*"
+    else:
+        cv_pdf_ref = "*(no generado)*"
 
     lines: list[str] = [
         f"# Ficha de Candidatura y Entrevista — {offer.title or 'Sin título'}",
@@ -25,24 +44,39 @@ def render_draft_markdown(result: EvaluationResult) -> str:
         f"- **URL original:** {offer.url or 'No disponible'}",
         f"- **Copia congelada (entrevista):** `{archive_ref}`",
         f"- **CV ATS 1 página (HTML):** `{cv_ref}`",
+        f"- **CV ATS 1 página (PDF):** {cv_pdf_ref}",
         f"- **Recomendación:** **{result.recommendation}** (**{result.score}/100**)",
-        "",
-        "## 1. Desglose de puntuación (0–100)",
-        "",
-        "| Dimensión | Puntos | Máximo |",
-        "|---|---:|---:|",
-        f"| Rol objetivo | {b.role_score} | 35 |",
-        f"| Cobertura de skills | {b.skills_score} | 35 |",
-        f"| Ubicación y modalidad | {b.location_score} | 15 |",
-        f"| Experiencia | {b.experience_score} | 15 |",
-        f"| Bonus gran empresa (moderado) | +{b.company_bonus} | +8 |",
-        f"| **Total final (tope 100)** | **{b.final_score}** | **100** |",
-        "",
-        "## 2. Puntos fuertes a destacar",
-        "",
-        f"- **Roles encajados:** {', '.join(result.matched_roles) if result.matched_roles else 'Ninguno directo'}",
-        f"- **Track sugerido para CV:** `{result.primary_track}`",
     ]
+
+    adv = result.ai_advisory
+    if adv is not None:
+        tok_str = _format_tokens_label(adv.input_tokens, adv.output_tokens, adv.total_tokens)
+        model_label = adv.model or "n/a"
+        obs_line = f"- **Capa IA (observabilidad):** estado=`{adv.status}` | modelo=`{model_label}` | tokens=`{tok_str}`"
+        if adv.status != AI_STATUS_OK and adv.reason:
+            obs_line += f" | motivo: {adv.reason}"
+        lines.append(obs_line)
+
+    lines.extend(
+        [
+            "",
+            "## 1. Desglose de puntuación (0–100)",
+            "",
+            "| Dimensión | Puntos | Máximo |",
+            "|---|---:|---:|",
+            f"| Rol objetivo | {b.role_score} | 35 |",
+            f"| Cobertura de skills | {b.skills_score} | 35 |",
+            f"| Ubicación y modalidad | {b.location_score} | 15 |",
+            f"| Experiencia | {b.experience_score} | 15 |",
+            f"| Bonus gran empresa (moderado) | +{b.company_bonus} | +8 |",
+            f"| **Total final (tope 100)** | **{b.final_score}** | **100** |",
+            "",
+            "## 2. Puntos fuertes a destacar",
+            "",
+            f"- **Roles encajados:** {', '.join(result.matched_roles) if result.matched_roles else 'Ninguno directo'}",
+            f"- **Track sugerido para CV:** `{result.primary_track}`",
+        ]
+    )
 
     if result.matched_skills:
         lines.append("- **Skills cubiertas:** " + ", ".join(result.matched_skills))
@@ -77,6 +111,40 @@ def render_draft_markdown(result: EvaluationResult) -> str:
         for question in result.clarification_questions:
             lines.append(f"- [?] {question}")
 
+    if adv is not None and adv.status == AI_STATUS_OK:
+        sem = adv.semantic_summary or {}
+        exec_sum = str(sem.get("executive_summary") or "").strip()
+        mandatory = sem.get("mandatory_requirements") or []
+        nice_to_have = sem.get("nice_to_have_requirements") or []
+        if exec_sum or mandatory or nice_to_have:
+            lines.extend(["", "### Lectura semántica del rol (IA)", ""])
+            if exec_sum:
+                lines.append(exec_sum)
+            if mandatory:
+                lines.append("")
+                lines.append("**Requisitos obligatorios detectados:**")
+                for req in mandatory:
+                    lines.append(f"- {req}")
+            if nice_to_have:
+                lines.append("")
+                lines.append("**Requisitos valorables detectados:**")
+                for req in nice_to_have:
+                    lines.append(f"- {req}")
+
+        if adv.hitl_hints:
+            lines.extend(
+                [
+                    "",
+                    "### Pistas contextuales HITL (apoyo IA — no anula alertas ni dudas de Python)",
+                ]
+            )
+            for hint in adv.hitl_hints:
+                topic = hint.get("topic") or "Contexto"
+                quote = hint.get("evidence_quote") or ""
+                guidance = hint.get("guidance") or ""
+                quote_part = f' *("{quote}")*' if quote else ""
+                lines.append(f"- **{topic}:** {guidance}{quote_part}")
+
     lines.extend(
         [
             "",
@@ -92,6 +160,35 @@ def render_draft_markdown(result: EvaluationResult) -> str:
         )
     else:
         lines.append("- **Ajuste de gaps:** Cobertura limpia; enfocar el espacio en métricas de impacto y negocio.")
+
+    if adv is not None and adv.status == AI_STATUS_OK:
+        lines.extend(["", "### Auditoría rápida de adaptación CV (IA)", ""])
+        if adv.tailored_cv_summary:
+            lines.append(f"- **Summary adaptado (aplicado):** {adv.tailored_cv_summary}")
+        else:
+            lines.append(
+                "- **Summary adaptado:** *(sin cambios IA; se conserva el resumen determinista verificado)*"
+            )
+
+        if adv.tailored_bullets:
+            lines.append(f"- **Bullets adaptados ({len(adv.tailored_bullets)} aplicados):**")
+            for achievement_id, bullet_text in adv.tailored_bullets.items():
+                lines.append(f"  - `{achievement_id}`: {bullet_text}")
+        else:
+            lines.append(
+                "- **Bullets adaptados:** *(sin cambios IA; se conservan los logros deterministas verificados)*"
+            )
+
+        if adv.guardrail_warnings:
+            lines.append("- **Guardrails anti-alucinación (alertas/descartes):**")
+            for gw in adv.guardrail_warnings:
+                lines.append(f"  - {gw}")
+        else:
+            lines.append("- **Guardrails anti-alucinación:** Sin alertas (0 descartes).")
+    elif adv is not None and adv.guardrail_warnings:
+        lines.append("- **Guardrails anti-alucinación aplicados:**")
+        for gw in adv.guardrail_warnings:
+            lines.append(f"  - {gw}")
 
     lines.extend(
         [
@@ -119,6 +216,20 @@ def render_draft_markdown(result: EvaluationResult) -> str:
     )
     for question in result.clarification_questions:
         lines.append(f"- {question}")
+
+    if adv is not None and adv.status == AI_STATUS_OK:
+        prep = adv.interview_prep or {}
+        gap_defenses = prep.get("gap_defenses") or []
+        form_answers = prep.get("form_answers") or []
+        if gap_defenses:
+            lines.extend(["", "### Defensa de gaps reales (IA)"])
+            for gd in gap_defenses:
+                lines.append(f"- **{gd.get('gap', 'Gap')}:** {gd.get('defense_strategy', '')}")
+        if form_answers:
+            lines.extend(["", "### Respuestas cortas sugeridas para formulario de aplicación (IA)"])
+            for idx, ans in enumerate(form_answers, start=1):
+                lines.append(f"{idx}. **{ans.get('question', 'Pregunta')}**")
+                lines.append(f"   {ans.get('suggested_answer', '')}")
 
     lines.append("")
     return "\n".join(lines)

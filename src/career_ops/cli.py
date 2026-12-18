@@ -62,6 +62,21 @@ def _format_evaluation(result: EvaluationResult, *, dry_run: bool) -> str:
         lines.append(f"Archivo        : {result.archive_path}")
         lines.append(f"Ficha          : {result.draft_path}")
         lines.append(f"CV ATS HTML    : {result.cv_html_path or 'No generado (oferta descartada o sin master_cv)'}")
+        if result.cv_pdf_path:
+            lines.append(f"CV ATS PDF     : {result.cv_pdf_path}")
+        elif result.cv_pdf_warning:
+            lines.append(f"CV ATS PDF     : No generado ({result.cv_pdf_warning})")
+        if result.ai_advisory is not None:
+            adv = result.ai_advisory
+            tok_parts = []
+            if adv.input_tokens is not None:
+                tok_parts.append(f"in={adv.input_tokens}")
+            if adv.output_tokens is not None:
+                tok_parts.append(f"out={adv.output_tokens}")
+            tok_str = f" | tokens: {', '.join(tok_parts)}" if tok_parts else ""
+            model_str = f" ({adv.model})" if adv.model else ""
+            reason_str = f" — {adv.reason}" if adv.status != "ai_ok" and adv.reason else ""
+            lines.append(f"Capa IA        : {adv.status}{model_str}{tok_str}{reason_str}")
     return "\n".join(lines)
 
 
@@ -109,6 +124,15 @@ def _format_collection_report(report: CollectionReport) -> str:
                 if not report.dry_run:
                     lines.append(f"     Ficha    : {res.draft_path}")
                     lines.append(f"     CV HTML  : {res.cv_html_path or 'No generado'}")
+                    if res.cv_pdf_path:
+                        lines.append(f"     CV PDF   : {res.cv_pdf_path}")
+                    elif res.cv_pdf_warning:
+                        lines.append(f"     CV PDF   : No generado ({res.cv_pdf_warning})")
+                    if res.ai_advisory is not None:
+                        lines.append(
+                            f"     Capa IA  : {res.ai_advisory.status}"
+                            + (f" ({res.ai_advisory.model})" if res.ai_advisory.model else "")
+                        )
     elif report.collected_offers:
         lines.append("")
         lines.append("Ofertas nuevas detectadas:")
@@ -145,6 +169,15 @@ def _format_skip_result(result: SkipResult) -> str:
         lines.append(f"  Archivo        : {p.archive_path}")
         lines.append(f"  Ficha          : {p.draft_path}")
         lines.append(f"  CV HTML        : {p.cv_html_path or 'No generado'}")
+        if p.cv_pdf_path:
+            lines.append(f"  CV PDF         : {p.cv_pdf_path}")
+        elif p.cv_pdf_warning:
+            lines.append(f"  CV PDF         : No generado ({p.cv_pdf_warning})")
+        if p.ai_advisory is not None:
+            lines.append(
+                f"  Capa IA        : {p.ai_advisory.status}"
+                + (f" ({p.ai_advisory.model})" if p.ai_advisory.model else "")
+            )
         lines.append(f"  Restantes cola : {result.remaining_queued}")
     return "\n".join(lines)
 
@@ -214,6 +247,12 @@ def _build_parser() -> argparse.ArgumentParser:
         "--include-examples",
         action="store_true",
         help="Al escanear un directorio, incluir tambien archivos *.example.md.",
+    )
+    p_eval.add_argument(
+        "--no-ai",
+        dest="no_ai",
+        action="store_true",
+        help="Desactiva la capa de Gemini API y ejecuta en modo 100%% determinista.",
     )
     p_eval.add_argument(
         "--json",
@@ -303,6 +342,12 @@ def _build_parser() -> argparse.ArgumentParser:
     p_collect.add_argument("--profile", type=Path, default=None, help="Ruta a profile.json.")
     p_collect.add_argument("--master-cv", type=Path, default=None, help="Ruta a master_cv.json.")
     p_collect.add_argument(
+        "--no-ai",
+        dest="no_ai",
+        action="store_true",
+        help="Desactiva la capa de Gemini API al materializar el Top-K.",
+    )
+    p_collect.add_argument(
         "--json",
         dest="output_json",
         action="store_true",
@@ -318,6 +363,12 @@ def _build_parser() -> argparse.ArgumentParser:
     p_skip.add_argument("--base-dir", type=Path, default=None, help="Directorio raiz del workspace.")
     p_skip.add_argument("--profile", type=Path, default=None, help="Ruta a profile.json.")
     p_skip.add_argument("--master-cv", type=Path, default=None, help="Ruta a master_cv.json.")
+    p_skip.add_argument(
+        "--no-ai",
+        dest="no_ai",
+        action="store_true",
+        help="Desactiva la capa de Gemini API al materializar la oferta promocionada.",
+    )
     p_skip.add_argument(
         "--json",
         dest="output_json",
@@ -361,6 +412,7 @@ def main(argv: list[str] | None = None) -> int:
                     master_cv_path=args.master_cv,
                     dry_run=args.dry_run,
                     include_examples=args.include_examples,
+                    use_ai=not args.no_ai,
                 )
             else:
                 target_path = Path(args.target)
@@ -376,6 +428,7 @@ def main(argv: list[str] | None = None) -> int:
                         master_cv_path=args.master_cv,
                         dry_run=args.dry_run,
                         include_examples=args.include_examples,
+                        use_ai=not args.no_ai,
                     )
                 else:
                     results = [
@@ -385,6 +438,7 @@ def main(argv: list[str] | None = None) -> int:
                             profile_path=args.profile,
                             master_cv_path=args.master_cv,
                             dry_run=args.dry_run,
+                            use_ai=not args.no_ai,
                         )
                     ]
 
@@ -469,6 +523,7 @@ def main(argv: list[str] | None = None) -> int:
                 evaluate=args.evaluate,
                 top_k=args.top_k,
                 min_score=args.min_score,
+                use_ai=not args.no_ai,
             )
             if args.output_json:
                 print(json.dumps(report.to_dict(), ensure_ascii=False, indent=2))
@@ -482,6 +537,7 @@ def main(argv: list[str] | None = None) -> int:
                 base_dir=args.base_dir,
                 profile_path=args.profile,
                 master_cv_path=args.master_cv,
+                use_ai=not args.no_ai,
             )
             if args.output_json:
                 print(json.dumps(skip_res.to_dict(), ensure_ascii=False, indent=2))

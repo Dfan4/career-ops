@@ -7,10 +7,22 @@ from pathlib import Path
 
 import pytest
 
+import career_ops.config as config_mod
 from career_ops.config import load_master_cv, load_profile
 from career_ops.models import CandidateProfile
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+
+
+@pytest.fixture(autouse=True)
+def _isolate_offline_runtime(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Guarantee offline pytest runs never read real API keys or launch host Chrome/Edge."""
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("GEMINI_MODEL", raising=False)
+    monkeypatch.delenv("GEMINI_FALLBACK_MODEL", raising=False)
+    monkeypatch.delenv("CHROME_PATH", raising=False)
+    monkeypatch.setattr(config_mod, "_windows_chrome_candidate_paths", lambda: [])
+    monkeypatch.setattr(config_mod.shutil, "which", lambda _cmd: None)
 
 
 @pytest.fixture()

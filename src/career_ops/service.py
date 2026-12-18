@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 import re
 
+from career_ops.ai_advisor import GeminiOfferAdvisor, OfferAIAdvisor
 from career_ops.archive import archive_offer
 from career_ops.collectors import (
     ATSCollector,
@@ -17,23 +18,34 @@ from career_ops.collectors import (
 )
 from career_ops.config import (
     WorkspacePaths,
+    load_ai_settings,
     load_collectors_config,
     load_local_env,
     load_master_cv,
     load_profile,
+    resolve_chrome_path,
     resolve_collectors_config_path,
     resolve_master_cv_path,
     resolve_profile_path,
 )
-from career_ops.cv_builder import CVPageBudget, build_tailored_cv
+from career_ops.cv_builder import (
+    CVPageBudget,
+    ChromePdfExporter,
+    PdfExporter,
+    build_tailored_cv,
+    select_verified_achievements_for_offer,
+)
 from career_ops.drafts import write_draft
 from career_ops.market import analyze_market_from_tracker
 from career_ops.models import (
+    AI_STATUS_DISABLED,
+    AI_STATUS_OK,
     QUEUE_STATUS_PRESENTED,
     QUEUE_STATUS_QUEUED,
     QUEUE_STATUS_SKIPPED,
     REC_DISCARD,
     STATUS_DISCARDED,
+    AIAdvisoryReport,
     CandidateProfile,
     CandidateQueueRecord,
     CollectedOffer,
@@ -48,8 +60,13 @@ from career_ops.models import (
     TrackerRecord,
     TrackerStatus,
 )
-from career_ops.parser import parse_offer, parse_offer_file
-from career_ops.scorer import is_incomplete_description_result, score_offer
+from career_ops.parser import canonical_entity_key, parse_offer, parse_offer_file
+from career_ops.scorer import (
+    MIN_USEFUL_DESCRIPTION_CHARS,
+    extract_useful_description,
+    is_incomplete_description_result,
+    score_offer,
+)
 from career_ops.tracker import (
     get_tracker_status,
     load_tracker_rows,
@@ -69,9 +86,13 @@ def evaluate_offer_text(
     master_cv_path: Path | None = None,
     dry_run: bool = False,
     cv_budget: CVPageBudget | None = None,
+    use_ai: bool = True,
+    ai_advisor: OfferAIAdvisor | None = None,
+    pdf_exporter: PdfExporter | None = None,
+    export_pdf: bool = True,
     now: datetime | None = None,
 ) -> EvaluationResult:
-    """Evaluate raw offer text and optionally persist archive, ATS CV, draft, and tracker."""
+    """Evaluate raw offer text and optionally persist archive, hybrid AI insights, ATS CV (HTML/PDF), draft, and tracker."""
     root = (base_dir or Path.cwd()).resolve()
     load_local_env(root)
     paths = WorkspacePaths.from_base_dir(root)
@@ -98,14 +119,56 @@ def evaluate_offer_text(
         resolved_cv_path = resolve_master_cv_path(root, explicit_path=master_cv_path)
         if resolved_cv_path is not None:
             master_cv = load_master_cv(resolved_cv_path)
+            selected_achievements = select_verified_achievements_for_offer(
+                result,
+                master_cv,
+                budget=cv_budget,
+            )
+
+            summary_override: str | None = None
+            bullet_overrides: dict[str, str] | None = None
+            if not use_ai:
+                result.ai_advisory = AIAdvisoryReport(
+                    status=AI_STATUS_DISABLED,
+                    model="",
+                    reason="Capa IA desactivada (--no-ai).",
+                )
+            else:
+                active_advisor = ai_advisor or GeminiOfferAdvisor(
+                    load_ai_settings(root, use_ai=True)
+                )
+                advisory = active_advisor.advise(
+                    result,
+                    master_cv,
+                    selected_achievements,
+                    profile=active_profile,
+                )
+                result.ai_advisory = advisory
+                if advisory.status == AI_STATUS_OK:
+                    summary_override = advisory.tailored_cv_summary
+                    bullet_overrides = advisory.tailored_bullets or None
+
+            active_pdf_exporter: PdfExporter | None = None
+            if export_pdf:
+                active_pdf_exporter = (
+                    pdf_exporter
+                    if pdf_exporter is not None
+                    else ChromePdfExporter(resolve_chrome_path(root))
+                )
+
             built_cv = build_tailored_cv(
                 result,
                 master_cv,
                 budget=cv_budget,
                 output_dir=paths.cv_dir,
+                summary_override=summary_override,
+                bullet_overrides=bullet_overrides,
+                pdf_exporter=active_pdf_exporter,
             )
             if built_cv is not None:
                 result.cv_html_path = built_cv.html_path
+                result.cv_pdf_path = built_cv.pdf_path
+                result.cv_pdf_warning = built_cv.pdf_warning
 
     result.draft_path = write_draft(result, paths.drafts_dir)
     upsert_evaluation(result, paths.tracker_path, now=now)
@@ -121,6 +184,10 @@ def evaluate_offer_file(
     master_cv_path: Path | None = None,
     dry_run: bool = False,
     cv_budget: CVPageBudget | None = None,
+    use_ai: bool = True,
+    ai_advisor: OfferAIAdvisor | None = None,
+    pdf_exporter: PdfExporter | None = None,
+    export_pdf: bool = True,
     now: datetime | None = None,
 ) -> EvaluationResult:
     """Evaluate a specific Markdown offer file (allows *.example.md when passed explicitly)."""
@@ -137,6 +204,10 @@ def evaluate_offer_file(
         master_cv_path=master_cv_path,
         dry_run=dry_run,
         cv_budget=cv_budget,
+        use_ai=use_ai,
+        ai_advisor=ai_advisor,
+        pdf_exporter=pdf_exporter,
+        export_pdf=export_pdf,
         now=now,
     )
 
@@ -151,6 +222,10 @@ def evaluate_inbox(
     master_cv_path: Path | None = None,
     dry_run: bool = False,
     cv_budget: CVPageBudget | None = None,
+    use_ai: bool = True,
+    ai_advisor: OfferAIAdvisor | None = None,
+    pdf_exporter: PdfExporter | None = None,
+    export_pdf: bool = True,
     now: datetime | None = None,
 ) -> list[EvaluationResult]:
     """Scan a directory of Markdown offers and evaluate them.
@@ -180,6 +255,10 @@ def evaluate_inbox(
                 master_cv_path=master_cv_path,
                 dry_run=dry_run,
                 cv_budget=cv_budget,
+                use_ai=use_ai,
+                ai_advisor=ai_advisor,
+                pdf_exporter=pdf_exporter,
+                export_pdf=export_pdf,
                 now=now,
             )
         )
@@ -370,6 +449,10 @@ def skip_offer(
     profile_path: Path | None = None,
     master_cv_path: Path | None = None,
     cv_budget: CVPageBudget | None = None,
+    use_ai: bool = True,
+    ai_advisor: OfferAIAdvisor | None = None,
+    pdf_exporter: PdfExporter | None = None,
+    export_pdf: bool = True,
     now: datetime | None = None,
 ) -> SkipResult:
     """Mark an offer as skipped (queue) & descartada (tracker), and promote next queued candidate."""
@@ -457,6 +540,10 @@ def skip_offer(
         master_cv_path=master_cv_path,
         dry_run=False,
         cv_budget=cv_budget,
+        use_ai=use_ai,
+        ai_advisor=ai_advisor,
+        pdf_exporter=pdf_exporter,
+        export_pdf=export_pdf,
         now=now,
     )
 
@@ -479,16 +566,29 @@ def skip_offer(
     )
 
 
-def _build_dedup_index(paths: WorkspacePaths) -> tuple[set[str], set[str]]:
-    """Build known (offer_ids, normalized_urls) across tracker, seen_offers, queue, archive, and inbox."""
+def _description_quality(md_text: str) -> tuple[int, int]:
+    """Rank offer description completeness: complete (>= MIN_USEFUL_DESCRIPTION_CHARS) then length."""
+    useful = extract_useful_description(md_text)
+    length = len(useful)
+    return (1 if length >= MIN_USEFUL_DESCRIPTION_CHARS else 0, length)
+
+
+def _build_dedup_index(
+    paths: WorkspacePaths,
+) -> tuple[set[str], set[str], set[tuple[str, str]]]:
+    """Build known (offer_ids, normalized_urls, canonical_entities) across tracker, seen_offers, queue, archive, and inbox."""
     known_ids: set[str] = set()
     known_urls: set[str] = set()
+    known_entities: set[tuple[str, str]] = set()
 
     # 1. Tracker CSV (applications.csv)
     for row in load_tracker_rows(paths.tracker_path):
         oid = row.get("offer_id", "").strip()
         if oid:
             known_ids.add(oid)
+        entity_key = canonical_entity_key(row.get("company", ""), row.get("title", ""))
+        if entity_key is not None:
+            known_entities.add(entity_key)
 
     # 2. Lightweight seen offers memory (seen_offers.jsonl)
     for rec in load_seen_offers(paths.seen_offers_path):
@@ -497,6 +597,9 @@ def _build_dedup_index(paths: WorkspacePaths) -> tuple[set[str], set[str]]:
         norm_url = normalize_url(rec.normalized_url)
         if norm_url:
             known_urls.add(norm_url)
+        entity_key = canonical_entity_key(rec.company, rec.title)
+        if entity_key is not None:
+            known_entities.add(entity_key)
 
     # 2b. Candidate replacement queue (candidates_queue.jsonl)
     for qrec in load_candidates_queue(paths.candidates_queue_path):
@@ -505,6 +608,9 @@ def _build_dedup_index(paths: WorkspacePaths) -> tuple[set[str], set[str]]:
         norm_url = normalize_url(qrec.normalized_url or qrec.url)
         if norm_url:
             known_urls.add(norm_url)
+        entity_key = canonical_entity_key(qrec.company, qrec.title)
+        if entity_key is not None:
+            known_entities.add(entity_key)
 
     # 3. Frozen archive (data/archive/*.md)
     if paths.archive_dir.is_dir():
@@ -519,14 +625,16 @@ def _build_dedup_index(paths: WorkspacePaths) -> tuple[set[str], set[str]]:
             oid_match = _ARCHIVE_OFFER_ID_RE.search(content)
             if oid_match and oid_match.group(1).strip():
                 known_ids.add(oid_match.group(1).strip())
+            parsed = parse_offer(OfferInput(raw_text=content, source_name=md_file.name))
+            entity_key = canonical_entity_key(parsed.company, parsed.title)
+            if entity_key is not None:
+                known_entities.add(entity_key)
             url_match = _ARCHIVE_URL_RE.search(content)
             if url_match and url_match.group(1).strip():
                 norm_url = normalize_url(url_match.group(1).strip())
                 if norm_url:
                     known_urls.add(norm_url)
             else:
-                # Fallback: parse frontmatter/inline URL if archive header lacks url
-                parsed = parse_offer(OfferInput(raw_text=content, source_name=md_file.name))
                 norm_url = normalize_url(parsed.url)
                 if norm_url:
                     known_urls.add(norm_url)
@@ -545,8 +653,11 @@ def _build_dedup_index(paths: WorkspacePaths) -> tuple[set[str], set[str]]:
             norm_url = normalize_url(parsed.url)
             if norm_url:
                 known_urls.add(norm_url)
+            entity_key = canonical_entity_key(parsed.company, parsed.title)
+            if entity_key is not None:
+                known_entities.add(entity_key)
 
-    return known_ids, known_urls
+    return known_ids, known_urls, known_entities
 
 
 def select_eligible_candidates(
@@ -620,6 +731,10 @@ def collect_offers(
     min_score: int | None = None,
     collectors: list[BaseCollector] | None = None,
     cv_budget: CVPageBudget | None = None,
+    use_ai: bool = True,
+    ai_advisor: OfferAIAdvisor | None = None,
+    pdf_exporter: PdfExporter | None = None,
+    export_pdf: bool = True,
     now: datetime | None = None,
 ) -> CollectionReport:
     """Ingest offers from configured collectors with filtering, deduplication, and optional Top-K evaluation."""
@@ -656,11 +771,14 @@ def collect_offers(
         fetched_offers.extend(batch.offers)
         errors.extend(batch.errors)
 
-    known_ids, known_urls = _build_dedup_index(paths)
+    known_ids, known_urls, known_entities = _build_dedup_index(paths)
 
     ignored_company_count = 0
     duplicate_count = 0
     accepted: list[tuple[CollectedOffer, str, str, str]] = []
+    batch_id_to_idx: dict[str, int] = {}
+    batch_url_to_idx: dict[str, int] = {}
+    batch_entity_to_idx: dict[tuple[str, str], int] = {}
 
     for offer in fetched_offers:
         if is_ignored_company(offer.company, active_config.ignore_companies):
@@ -671,15 +789,43 @@ def collect_offers(
         parsed = parse_offer(OfferInput(raw_text=md_text, source_name=offer.source))
         offer_id = parsed.offer_id
         norm_url = normalize_url(offer.url)
+        entity_key = canonical_entity_key(parsed.company, parsed.title)
 
-        if offer_id in known_ids or (norm_url and norm_url in known_urls):
+        # 1. Historical deduplication across tracker, seen_offers, queue, archive, and inbox
+        if (
+            offer_id in known_ids
+            or (norm_url and norm_url in known_urls)
+            or (entity_key is not None and entity_key in known_entities)
+        ):
             duplicate_count += 1
             continue
 
-        known_ids.add(offer_id)
-        if norm_url:
-            known_urls.add(norm_url)
+        # 2. In-batch cross-source deduplication (keep the copy with the most complete description)
+        existing_idx: int | None = batch_id_to_idx.get(offer_id)
+        if existing_idx is None and norm_url:
+            existing_idx = batch_url_to_idx.get(norm_url)
+        if existing_idx is None and entity_key is not None:
+            existing_idx = batch_entity_to_idx.get(entity_key)
+
+        if existing_idx is not None:
+            duplicate_count += 1
+            existing_md_text = accepted[existing_idx][1]
+            if _description_quality(md_text) > _description_quality(existing_md_text):
+                accepted[existing_idx] = (offer, md_text, offer_id, norm_url)
+            batch_id_to_idx[offer_id] = existing_idx
+            if norm_url:
+                batch_url_to_idx[norm_url] = existing_idx
+            if entity_key is not None:
+                batch_entity_to_idx[entity_key] = existing_idx
+            continue
+
+        new_idx = len(accepted)
         accepted.append((offer, md_text, offer_id, norm_url))
+        batch_id_to_idx[offer_id] = new_idx
+        if norm_url:
+            batch_url_to_idx[norm_url] = new_idx
+        if entity_key is not None:
+            batch_entity_to_idx[entity_key] = new_idx
 
     saved_paths: list[Path] = []
     evaluations: list[EvaluationResult] = []
@@ -700,6 +846,8 @@ def collect_offers(
                 profile=active_profile,
                 dry_run=True,
                 cv_budget=cv_budget,
+                use_ai=False,
+                export_pdf=False,
                 now=now,
             )
             evaluations.append(eval_res)
@@ -749,6 +897,10 @@ def collect_offers(
                     master_cv_path=master_cv_path,
                     dry_run=False,
                     cv_budget=cv_budget,
+                    use_ai=use_ai,
+                    ai_advisor=ai_advisor,
+                    pdf_exporter=pdf_exporter,
+                    export_pdf=export_pdf,
                     now=now,
                 )
                 top_k_results.append(persisted)

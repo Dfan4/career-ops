@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
+from html.parser import HTMLParser
 import json
 from pathlib import Path
 import re
@@ -390,3 +391,218 @@ def test_no_hardcoded_pii_in_src() -> None:
         assert not profile_url_re.search(text), f"Profile URL literal found in {py_file}"
         for forbidden in forbidden_literals:
             assert forbidden not in lowered, f"Hardcoded PII '{forbidden}' found in {py_file}"
+
+
+class _BlockTextExtractor(HTMLParser):
+    """Extract rendered DOM text per block element, ignoring <style>/<script>/<title>."""
+
+    _BLOCK_TAGS = frozenset({"h1", "h2", "div", "p", "li"})
+    _SKIP_TAGS = frozenset({"style", "script", "title"})
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.blocks: list[tuple[str, str, str]] = []
+        self._skip_depth = 0
+        self._stack: list[tuple[str, str, list[str]]] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag in self._SKIP_TAGS:
+            self._skip_depth += 1
+            return
+        if self._skip_depth:
+            return
+        if tag in self._BLOCK_TAGS:
+            attr_map = dict(attrs)
+            self._stack.append((tag, str(attr_map.get("class") or ""), []))
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag in self._SKIP_TAGS and self._skip_depth > 0:
+            self._skip_depth -= 1
+            return
+        if self._skip_depth:
+            return
+        if tag in self._BLOCK_TAGS and self._stack and self._stack[-1][0] == tag:
+            b_tag, b_class, chunks = self._stack.pop()
+            text = " ".join("".join(chunks).split())
+            if text:
+                self.blocks.append((b_tag, b_class, text))
+
+    def handle_data(self, data: str) -> None:
+        if self._skip_depth or not self._stack:
+            return
+        self._stack[-1][2].append(data)
+
+
+def _extract_block_texts(html: str) -> list[tuple[str, str, str]]:
+    parser = _BlockTextExtractor()
+    parser.feed(html)
+    parser.close()
+    return parser.blocks
+
+
+def test_render_ats_html_block_flow_separators_no_flex_concatenation_or_company_location_mix(
+    sample_master_cv: dict,
+) -> None:
+    cv_data = deepcopy(sample_master_cv)
+    cv_data["education"] = [
+        {
+            "degree": "B.Sc. in Economics",
+            "institution": "Universidad Autónoma de Madrid (UAM)",
+            "period": "2022 – 2026",
+            "location": "Madrid, Spain",
+            "details": "Quantitative economics and econometrics.",
+        },
+        {
+            "degree": "M.Sc. in Data Science",
+            "institution": "Tech Institute",
+            "period": "2026 – 2027",
+            "details": "",
+        },
+    ]
+
+    selected_experiences = [
+        {
+            "id": "exp_1",
+            "role": "Global Risk Management Intern",
+            "company": "Acme Bank",
+            "location": "Madrid, Spain (Hybrid)",
+            "period": "Mar 2026 – Present",
+            "bullets": [{"id": "b1", "text": "Built executive KPI dashboards."}],
+        },
+        {
+            "id": "exp_2",
+            "role": "Junior Data Analyst",
+            "company": "North Finance S.A.",
+            "location": "Madrid",
+            "modality": "Remote",
+            "period": "Jun 2024 – Ene 2025",
+            "bullets": [{"id": "b2", "text": "Automated SQL reporting checks."}],
+        },
+    ]
+    selected_projects = [
+        {
+            "id": "proj_1",
+            "name": "Bank Marketing Analytics — Relational Pipeline & SQL (GitHub)",
+            "context": "Personal Project · Python, PostgreSQL, SQL",
+            "period": "2026",
+            "bullets": [{"id": "p1", "text": "Authored analytical SQL queries."}],
+        },
+        {
+            "id": "proj_2",
+            "name": "Deterministic Evaluation Engine (Python)",
+            "context": "Personal Project · Python, pytest",
+            "period": "2026",
+            "bullets": [{"id": "p2", "text": "Implemented rule-based scoring."}],
+        },
+        {
+            "id": "proj_3",
+            "name": "ETL Quality Suite",
+            "link": "GitHub",
+            "context": "Personal Project · Python, SQL",
+            "period": "2025",
+            "bullets": [{"id": "p3", "text": "Validated daily schemas."}],
+        },
+    ]
+
+    html = render_ats_html(
+        cv_data,
+        offer_id="ats-layout-regression",
+        headline="Data & Risk Analyst | SQL · Python",
+        summary="Analytical graduate focused on SQL, Python and reporting.",
+        selected_experiences=selected_experiences,
+        selected_projects=selected_projects,
+        language="en",
+    )
+
+    # 1. CSS & DOM invariants: no flex, no float, no pseudo-element separators, exact A4 page size
+    lowered_html = html.lower()
+    assert "size: a4;" in lowered_html
+    assert "display: flex" not in lowered_html
+    assert "justify-content" not in lowered_html
+    assert "float:" not in lowered_html
+    assert "::before" not in lowered_html
+    assert "::after" not in lowered_html
+
+    blocks = _extract_block_texts(html)
+    entry_titles = [text for _, cls, text in blocks if cls == "entry-title"]
+    entry_metas = [text for _, cls, text in blocks if cls == "entry-meta"]
+    contact_lines = [text for _, cls, text in blocks if cls == "contact"]
+    all_block_texts = [text for _, _, text in blocks]
+
+    # 2. Header contact uses literal '|' separator
+    assert len(contact_lines) == 1
+    assert " | " in contact_lines[0]
+
+    # 3. Experience: Line 1 = <Rol> | <Empresa>; Line 2 = <Fechas> | <Ubicación> | <Modalidad>
+    assert "Global Risk Management Intern | Acme Bank" in entry_titles
+    assert "Mar 2026 – Present | Madrid, Spain | Hybrid" in entry_metas
+    assert "Junior Data Analyst | North Finance S.A." in entry_titles
+    assert "Jun 2024 – Ene 2025 | Madrid | Remote" in entry_metas
+
+    # Company must NEVER share the location line with an em-dash or appear in entry-meta
+    for company in ("Acme Bank", "North Finance S.A."):
+        assert f"{company} —" not in html
+        assert all(company not in meta for meta in entry_metas)
+    assert "(Hybrid)" not in " ".join(entry_metas)
+
+    # 4. Projects: Line 1 = <Nombre> | <Año> (or <Nombre> | <Enlace> | <Año>), never glued to (GitHub)/(Python)
+    assert "Bank Marketing Analytics — Relational Pipeline & SQL (GitHub) | 2026" in entry_titles
+    assert "Deterministic Evaluation Engine (Python) | 2026" in entry_titles
+    assert "ETL Quality Suite | GitHub | 2025" in entry_titles
+    assert "(GitHub)2026" not in " ".join(all_block_texts)
+    assert "(Python)2026" not in " ".join(all_block_texts)
+
+    # 5. Education: Line 1 = <Institución> | <Título>; Line 2 = <Fechas> [| <Ubicación>]
+    assert "Universidad Autónoma de Madrid (UAM) | B.Sc. in Economics" in entry_titles
+    assert "2022 – 2026 | Madrid, Spain" in entry_metas
+    assert "Tech Institute | M.Sc. in Data Science" in entry_titles
+    assert "2026 – 2027" in entry_metas
+
+    # 6. Generic regression check: NO title/role/degree/project has a date/year glued without explicit separator
+    glued_date_re = re.compile(
+        r"(?:[^\s|–\-](?:19|20)\d{2}\b|"
+        r"[^\s|](?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec|Ene|Abr|Ago|Dic)\s+(?:19|20)\d{2}\b)"
+    )
+    for line in (*entry_titles, *entry_metas):
+        assert not glued_date_re.search(line), f"Adjacent date without real separator in: '{line}'"
+
+
+def test_build_tailored_cv_preserves_ats_block_flow_without_company_location_mix(
+    sample_profile: CandidateProfile,
+    sample_master_cv: dict,
+) -> None:
+    raw = """---
+title: Business Risk / Risk Audit Analyst
+company: BBVA
+location: Madrid
+modality: Híbrido
+---
+0-2 años en Madrid híbrido. Buscamos Business Risk & Risk Audit Analyst con SQL, Python,
+controles internos, KRIs, gestión de riesgos y reporting.
+"""
+    result = score_offer(parse_offer(OfferInput(raw_text=raw)), sample_profile)
+    built = build_tailored_cv(result, sample_master_cv)
+    assert built is not None
+
+    html = built.html_content
+    blocks = _extract_block_texts(html)
+    entry_titles = [text for _, cls, text in blocks if cls == "entry-title"]
+    entry_metas = [text for _, cls, text in blocks if cls == "entry-meta"]
+
+    # Experience from sample_master_cv has "Madrid (Híbrido)" split into "Madrid | Híbrido"
+    assert any("Iberia Retail Group (Ficticia)" in t and " | " in t for t in entry_titles)
+    assert any("Feb 2025 – Oct 2025 | Madrid | Híbrido" == m for m in entry_metas)
+    assert "Iberia Retail Group (Ficticia) —" not in html
+    assert "Finanzas Norte S.A. (Ficticia) —" not in html
+
+    # Education uses <Institution> | <Degree>
+    assert (
+        "Universidad Pública de Madrid (Ficticia) | "
+        "Grado en Administración y Dirección de Empresas + Analítica de Datos"
+    ) in entry_titles
+    assert "2020 – 2024" in entry_metas
+
+    # Projects separate name and year with real '|'
+    assert any(" | 2025" in t or " | 2026" in t for t in entry_titles)
+    for line in (*entry_titles, *entry_metas):
+        assert not re.search(r"[^\s|–\-](?:19|20)\d{2}\b", line), f"Glued year in: '{line}'"

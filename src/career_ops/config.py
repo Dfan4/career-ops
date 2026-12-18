@@ -4,13 +4,28 @@ from __future__ import annotations
 
 import json
 import os
-from dataclasses import dataclass
+import shutil
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from dotenv import load_dotenv
 
 from career_ops.models import CandidateProfile, CollectorsConfig
+
+DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
+DEFAULT_GEMINI_TIMEOUT_MS = 30_000
+
+
+@dataclass(frozen=True)
+class AISettings:
+    """Runtime settings for the hybrid Gemini AI layer (never exposes API keys in repr)."""
+
+    api_key: str | None = field(default=None, repr=False)
+    model: str = DEFAULT_GEMINI_MODEL
+    enabled: bool = True
+    timeout_ms: int = DEFAULT_GEMINI_TIMEOUT_MS
+    fallback_model: str | None = None
 
 
 @dataclass(frozen=True)
@@ -159,3 +174,100 @@ def resolve_collectors_config_path(
 def load_collectors_config(path: Path) -> CollectorsConfig:
     raw = json.loads(path.read_text(encoding="utf-8"))
     return CollectorsConfig.from_dict(raw)
+
+
+def load_ai_settings(
+    base_dir: Path | None = None,
+    *,
+    use_ai: bool = True,
+    model_override: str | None = None,
+    fallback_model_override: str | None = None,
+    timeout_ms: int = DEFAULT_GEMINI_TIMEOUT_MS,
+) -> AISettings:
+    """Load Gemini API settings from environment/.env without ever logging secrets."""
+    load_local_env(base_dir)
+    raw_key = (os.getenv("GEMINI_API_KEY") or "").strip()
+    raw_model = (
+        (model_override or "").strip()
+        or (os.getenv("GEMINI_MODEL") or "").strip()
+        or DEFAULT_GEMINI_MODEL
+    )
+    raw_fallback = (
+        (fallback_model_override or "").strip()
+        or (os.getenv("GEMINI_FALLBACK_MODEL") or "").strip()
+    )
+    return AISettings(
+        api_key=raw_key or None,
+        model=raw_model,
+        enabled=bool(use_ai),
+        timeout_ms=max(1_000, int(timeout_ms)),
+        fallback_model=raw_fallback or None,
+    )
+
+
+def _windows_chrome_candidate_paths() -> list[Path]:
+    """Return standard Windows installation paths for Google Chrome and Microsoft Edge."""
+    roots: list[Path] = []
+    for env_var in ("PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA"):
+        val = (os.getenv(env_var) or "").strip()
+        if val:
+            roots.append(Path(val))
+
+    # Fallback default drive roots in case env vars are absent
+    for fallback in (Path(r"C:\Program Files"), Path(r"C:\Program Files (x86)")):
+        if fallback not in roots:
+            roots.append(fallback)
+
+    relative_binaries = (
+        Path("Google") / "Chrome" / "Application" / "chrome.exe",
+        Path("Microsoft") / "Edge" / "Application" / "msedge.exe",
+    )
+    candidates: list[Path] = []
+    for root in roots:
+        for rel in relative_binaries:
+            candidate = root / rel
+            if candidate not in candidates:
+                candidates.append(candidate)
+    return candidates
+
+
+def detect_chrome_executable(
+    explicit_path: str | Path | None = None,
+) -> Path | None:
+    """Detect Chrome or Edge executable (explicit/CHROME_PATH override -> PATH -> Windows defaults)."""
+    candidates_raw: list[str | Path] = []
+    if explicit_path is not None and str(explicit_path).strip():
+        candidates_raw.append(explicit_path)
+
+    env_chrome = (os.getenv("CHROME_PATH") or "").strip()
+    if env_chrome:
+        candidates_raw.append(env_chrome)
+
+    for raw in candidates_raw:
+        path = Path(raw).expanduser()
+        if path.is_file():
+            return path.resolve()
+        found_on_path = shutil.which(str(raw))
+        if found_on_path:
+            return Path(found_on_path).resolve()
+
+    for cmd in ("chrome", "chrome.exe", "msedge", "msedge.exe", "google-chrome", "chromium"):
+        found = shutil.which(cmd)
+        if found:
+            return Path(found).resolve()
+
+    for win_path in _windows_chrome_candidate_paths():
+        if win_path.is_file():
+            return win_path.resolve()
+
+    return None
+
+
+def resolve_chrome_path(
+    base_dir: Path | None = None,
+    *,
+    explicit_path: str | Path | None = None,
+) -> Path | None:
+    """Load local .env and resolve the Chrome/Edge executable path if available."""
+    load_local_env(base_dir)
+    return detect_chrome_executable(explicit_path=explicit_path)

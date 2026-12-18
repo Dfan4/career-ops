@@ -33,6 +33,11 @@ QUEUE_STATUS_PRESENTED = "presented"
 QUEUE_STATUS_QUEUED = "queued"
 QUEUE_STATUS_SKIPPED = "skipped"
 
+# Hybrid AI advisor statuses
+AI_STATUS_OK = "ai_ok"
+AI_STATUS_FALLBACK = "fallback_deterministic"
+AI_STATUS_DISABLED = "disabled"
+
 STANDARD_STATUSES = (
     STATUS_PENDING,
     STATUS_SENT,
@@ -180,6 +185,27 @@ class ScoreBreakdown:
 
 
 @dataclass
+class AIAdvisoryReport:
+    """Structured result and observability metadata from the hybrid Gemini AI layer."""
+
+    status: str = AI_STATUS_DISABLED  # "ai_ok" | "fallback_deterministic" | "disabled"
+    model: str = ""
+    reason: str = ""
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+    total_tokens: int | None = None
+    semantic_summary: dict[str, Any] = field(default_factory=dict)
+    hitl_hints: list[dict[str, str]] = field(default_factory=list)
+    tailored_cv_summary: str | None = None
+    tailored_bullets: dict[str, str] = field(default_factory=dict)
+    interview_prep: dict[str, Any] = field(default_factory=dict)
+    guardrail_warnings: list[str] = field(default_factory=list)
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass
 class EvaluationResult:
     offer: OfferData
     score: int
@@ -199,12 +225,17 @@ class EvaluationResult:
     archive_path: Path | None = None
     draft_path: Path | None = None
     cv_html_path: Path | None = None
+    cv_pdf_path: Path | None = None
+    cv_pdf_warning: str | None = None
+    ai_advisory: AIAdvisoryReport | None = None
 
     def to_dict(self) -> dict[str, Any]:
         payload = asdict(self)
         payload["archive_path"] = str(self.archive_path) if self.archive_path else None
         payload["draft_path"] = str(self.draft_path) if self.draft_path else None
         payload["cv_html_path"] = str(self.cv_html_path) if self.cv_html_path else None
+        payload["cv_pdf_path"] = str(self.cv_pdf_path) if self.cv_pdf_path else None
+        payload["ai_advisory"] = self.ai_advisory.to_dict() if self.ai_advisory else None
         return payload
 
 
@@ -231,6 +262,8 @@ class TrackerRecord:
     fecha_envio: str = ""
     cv_version: str = ""
     notas: str = ""
+    # Optional Phase 2B PDF artifact path (backward-compatible)
+    cv_pdf_path: str = ""
 
 
 @dataclass(frozen=True)
@@ -278,6 +311,8 @@ class BuiltCV:
     total_chars: int
     html_content: str
     html_path: Path | None = None
+    pdf_path: Path | None = None
+    pdf_warning: str | None = None
 
 
 def _clean_frontmatter_value(value: str) -> str:

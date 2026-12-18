@@ -56,6 +56,69 @@ def slugify(text: str, max_length: int = 36) -> str:
     return slug[:max_length].rstrip("-") or "offer"
 
 
+_ENTITY_CORPORATE_SUFFIX_RE = re.compile(
+    r"(?:[\s,.\-]+)(?:"
+    r"s\.?\s*a\.?\s*u\.?|"
+    r"s\.?\s*a\.?\s*s\.?|"
+    r"s\.?\s*a\.?|"
+    r"s\.?\s*l\.?\s*u\.?|"
+    r"s\.?\s*l\.?\s*n\.?\s*e\.?|"
+    r"s\.?\s*l\.?|"
+    r"s\.?\s*r\.?\s*l\.?|"
+    r"s\.?\s*c\.?|"
+    r"s\.?\s*p\.?\s*a\.?|"
+    r"inc\.?|incorporated|"
+    r"ltd\.?|limited|"
+    r"l\.?\s*l\.?\s*c\.?|"
+    r"l\.?\s*l\.?\s*p\.?|"
+    r"corp\.?|corporation|"
+    r"gmbh|"
+    r"b\.?\s*v\.?|"
+    r"n\.?\s*v\.?|"
+    r"p\.?\s*l\.?\s*c\.?|"
+    r"sarl|"
+    r"ag|"
+    r"se"
+    r")\.?$",
+    re.IGNORECASE,
+)
+
+_ENTITY_TITLE_GENDER_TAG_RE = re.compile(
+    r"\(\s*(?:[hmfwnxd]\s*[/\\\-]\s*){1,3}[hmfwnxd]\s*\)",
+    re.IGNORECASE,
+)
+
+
+def normalize_company_name(company: str) -> str:
+    """Normalize a company name for cross-source entity resolution (strips accents, suffixes, punctuation)."""
+    text = normalize_text(company or "")
+    while text:
+        match = _ENTITY_CORPORATE_SUFFIX_RE.search(text)
+        if not match:
+            break
+        candidate = text[: match.start()].strip(" ,.-")
+        if not candidate:
+            break
+        text = candidate
+    return re.sub(r"[^a-z0-9]+", " ", text).strip()
+
+
+def normalize_title_for_dedup(title: str) -> str:
+    """Normalize a job title for cross-source deduplication without dropping distinguishing role words."""
+    text = normalize_text(title or "")
+    text = _ENTITY_TITLE_GENDER_TAG_RE.sub(" ", text)
+    return re.sub(r"[^a-z0-9]+", " ", text).strip()
+
+
+def canonical_entity_key(company: str, title: str) -> tuple[str, str] | None:
+    """Return canonical (normalized_company, normalized_title) key for cross-source deduplication."""
+    norm_company = normalize_company_name(company)
+    norm_title = normalize_title_for_dedup(title)
+    if not norm_company or not norm_title:
+        return None
+    return (norm_company, norm_title)
+
+
 def _parse_frontmatter(raw_text: str) -> tuple[dict[str, str], str]:
     match = _FRONTMATTER_RE.match(raw_text)
     if not match:

@@ -6,9 +6,11 @@ from dataclasses import dataclass
 from html import escape
 from pathlib import Path
 import re
-from typing import Any, Protocol
+import subprocess
+from typing import Any, Callable, Iterable, Protocol
 import unicodedata
 
+from career_ops.config import detect_chrome_executable
 from career_ops.models import REC_DISCARD, BuiltCV, EvaluationResult
 from career_ops.parser import normalize_text
 
@@ -30,6 +32,82 @@ class PdfExporter(Protocol):
         ...
 
 
+class ChromePdfExportError(RuntimeError):
+    """Raised when Chrome/Edge headless PDF export is unavailable or fails cleanly."""
+
+
+class ChromePdfExporter:
+    """Deterministic 1-page A4 PDF exporter powered by local headless Chrome or Edge."""
+
+    def __init__(
+        self,
+        executable_path: str | Path | None = None,
+        *,
+        runner: Callable[..., Any] = subprocess.run,
+        timeout_seconds: int = 30,
+    ) -> None:
+        self._explicit_executable = executable_path
+        self._runner = runner
+        self.timeout_seconds = max(5, int(timeout_seconds))
+
+    def resolve_executable(self) -> Path | None:
+        return detect_chrome_executable(explicit_path=self._explicit_executable)
+
+    def export_pdf(self, html_path: Path, pdf_path: Path) -> Path:
+        src_html = Path(html_path).resolve()
+        if not src_html.is_file():
+            raise FileNotFoundError(f"HTML CV not found: '{src_html}'")
+
+        exe = self.resolve_executable()
+        if exe is None:
+            raise ChromePdfExportError(
+                "Chrome/Edge no detectado en el sistema (define CHROME_PATH en .env para habilitar PDF)."
+            )
+
+        dst_pdf = Path(pdf_path).resolve()
+        dst_pdf.parent.mkdir(parents=True, exist_ok=True)
+
+        cmd = [
+            str(exe),
+            "--headless",
+            "--disable-gpu",
+            "--no-pdf-header-footer",
+            f"--print-to-pdf={dst_pdf}",
+            src_html.as_uri(),
+        ]
+        try:
+            proc = self._runner(
+                cmd,
+                capture_output=True,
+                text=True,
+                timeout=self.timeout_seconds,
+                check=False,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise ChromePdfExportError(
+                f"Timeout ({self.timeout_seconds}s) generando PDF con '{exe.name}'."
+            ) from exc
+        except OSError as exc:
+            raise ChromePdfExportError(
+                f"No se pudo ejecutar '{exe.name}' para exportar PDF: {exc}"
+            ) from exc
+
+        returncode = getattr(proc, "returncode", 1)
+        if returncode != 0:
+            stderr_preview = " ".join(str(getattr(proc, "stderr", "") or "").split())[:180]
+            detail = f" ({stderr_preview})" if stderr_preview else ""
+            raise ChromePdfExportError(
+                f"'{exe.name}' finalizó con código {returncode} al generar el PDF{detail}."
+            )
+
+        if not dst_pdf.is_file() or dst_pdf.stat().st_size == 0:
+            raise ChromePdfExportError(
+                f"'{exe.name}' no generó un archivo PDF válido en '{dst_pdf}'."
+            )
+
+        return dst_pdf
+
+
 def export_cv_to_pdf(
     html_path: Path,
     pdf_path: Path | None = None,
@@ -43,7 +121,7 @@ def export_cv_to_pdf(
     if exporter is None:
         raise NotImplementedError(
             "PDF conversion requires a Phase 2 PdfExporter adapter "
-            "(e.g. Playwright or WeasyPrint) passed via exporter=..."
+            "(e.g. ChromePdfExporter, Playwright or WeasyPrint) passed via exporter=..."
         )
     return exporter.export_pdf(html_path, target_pdf)
 
@@ -176,6 +254,7 @@ def _select_verified_sections(
                     "role": exp.get("role", ""),
                     "company": exp.get("company", ""),
                     "location": exp.get("location", ""),
+                    "modality": exp.get("modality", ""),
                     "period": exp.get("period", ""),
                     "bullets": bullets,
                 }
@@ -192,6 +271,9 @@ def _select_verified_sections(
                     "name": proj.get("name", ""),
                     "context": proj.get("context", ""),
                     "period": proj.get("period", ""),
+                    "link": proj.get("link", ""),
+                    "url": proj.get("url", ""),
+                    "label": proj.get("label", ""),
                     "bullets": bullets,
                 }
             )
@@ -458,6 +540,39 @@ def _resolve_language(master_cv: dict[str, Any], language: str | None = None) ->
     return DEFAULT_CV_LANGUAGE
 
 
+_MODALITY_PAREN_RE = re.compile(r"^(?P<loc>.*?)\s*\(\s*(?P<mod>[^()]+?)\s*\)\s*$")
+_KNOWN_MODALITY_RE = re.compile(
+    r"^(?:100%\s*)?(?:"
+    r"h[ií]brid[oa]|hybrid|"
+    r"remot[eo]|remote|full\s+remote|teletrabajo|"
+    r"presencial|semi[\s-]?presencial|"
+    r"on[\s-]?site|in[\s-]?person"
+    r")$",
+    re.IGNORECASE,
+)
+
+
+def _join_pipe(parts: Iterable[str]) -> str:
+    """Join non-empty inline HTML fragments with a literal DOM ' | ' text separator."""
+    cleaned = [part for part in parts if part]
+    return ' <span class="sep">|</span> '.join(cleaned)
+
+
+def _split_location_and_modality(raw_location: str, raw_modality: str = "") -> tuple[str, str]:
+    """Separate trailing parenthetical work modality (e.g. 'Madrid (Hybrid)') into clean fields."""
+    loc = str(raw_location or "").strip()
+    mod = str(raw_modality or "").strip()
+    if loc:
+        match = _MODALITY_PAREN_RE.match(loc)
+        if match:
+            candidate_mod = match.group("mod").strip()
+            if _KNOWN_MODALITY_RE.match(candidate_mod):
+                loc = match.group("loc").strip()
+                if not mod:
+                    mod = candidate_mod
+    return loc, mod
+
+
 def render_ats_html(
     master_cv: dict[str, Any],
     *,
@@ -481,47 +596,86 @@ def render_ats_html(
         for k in ("location", "email", "phone", "linkedin", "github")
         if str(cand.get(k, "")).strip()
     ]
-    contact_line = " &middot; ".join(escape(part) for part in contact_parts)
+    contact_line = _join_pipe(escape(part) for part in contact_parts)
+
+    header_lines = [f"      <h1>{full_name}</h1>"]
+    clean_headline = str(headline or "").strip()
+    if clean_headline:
+        header_lines.append(f'      <div class="headline">{escape(clean_headline)}</div>')
+    if contact_line:
+        header_lines.append(f'      <div class="contact">{contact_line}</div>')
 
     exp_blocks: list[str] = []
     for exp in selected_experiences:
+        role = str(exp.get("role", "")).strip()
+        company = str(exp.get("company", "")).strip()
+        period = str(exp.get("period", "")).strip()
+        loc, modality = _split_location_and_modality(
+            str(exp.get("location", "")),
+            str(exp.get("modality", "")),
+        )
+
+        title_parts: list[str] = []
+        if role:
+            title_parts.append(f"<strong>{escape(role)}</strong>")
+        if company:
+            title_parts.append(f'<span class="entry-org">{escape(company)}</span>')
+
+        meta_parts: list[str] = []
+        if period:
+            meta_parts.append(f'<span class="period">{escape(period)}</span>')
+        if loc:
+            meta_parts.append(f'<span class="entry-location">{escape(loc)}</span>')
+        if modality:
+            meta_parts.append(f'<span class="entry-modality">{escape(modality)}</span>')
+
         bullets_html = "\n".join(
             f"          <li>{escape(b['text'])}</li>" for b in exp["bullets"]
         )
-        meta_right = escape(str(exp.get("period", "")))
-        loc = str(exp.get("location", "")).strip()
-        company_line = escape(str(exp.get("company", "")))
-        if loc:
-            company_line += f" — {escape(loc)}"
+        entry_lines: list[str] = []
+        if title_parts:
+            entry_lines.append(f'        <div class="entry-title">{_join_pipe(title_parts)}</div>')
+        if meta_parts:
+            entry_lines.append(f'        <div class="entry-meta">{_join_pipe(meta_parts)}</div>')
+        entry_lines.append(f"        <ul>\n{bullets_html}\n        </ul>")
+
         exp_blocks.append(
-            f"""      <article class="entry">
-        <div class="entry-header">
-          <strong>{escape(str(exp.get("role", "")))}</strong>
-          <span class="period">{meta_right}</span>
-        </div>
-        <div class="entry-sub">{company_line}</div>
-        <ul>
-{bullets_html}
-        </ul>
-      </article>"""
+            '      <article class="entry">\n'
+            + "\n".join(entry_lines)
+            + "\n      </article>"
         )
 
     proj_blocks: list[str] = []
     for proj in selected_projects:
+        name = str(proj.get("name", "")).strip()
+        link_or_label = str(
+            proj.get("link") or proj.get("url") or proj.get("label") or ""
+        ).strip()
+        period = str(proj.get("period", "")).strip()
+        context = str(proj.get("context", "")).strip()
+
+        title_parts = []
+        if name:
+            title_parts.append(f"<strong>{escape(name)}</strong>")
+        if link_or_label:
+            title_parts.append(f'<span class="entry-link">{escape(link_or_label)}</span>')
+        if period:
+            title_parts.append(f'<span class="period">{escape(period)}</span>')
+
         bullets_html = "\n".join(
             f"          <li>{escape(b['text'])}</li>" for b in proj["bullets"]
         )
+        entry_lines = []
+        if title_parts:
+            entry_lines.append(f'        <div class="entry-title">{_join_pipe(title_parts)}</div>')
+        if context:
+            entry_lines.append(f'        <div class="entry-meta">{escape(context)}</div>')
+        entry_lines.append(f"        <ul>\n{bullets_html}\n        </ul>")
+
         proj_blocks.append(
-            f"""      <article class="entry">
-        <div class="entry-header">
-          <strong>{escape(str(proj.get("name", "")))}</strong>
-          <span class="period">{escape(str(proj.get("period", "")))}</span>
-        </div>
-        <div class="entry-sub">{escape(str(proj.get("context", "")))}</div>
-        <ul>
-{bullets_html}
-        </ul>
-      </article>"""
+            '      <article class="entry">\n'
+            + "\n".join(entry_lines)
+            + "\n      </article>"
         )
 
     skills_items: list[str] = []
@@ -533,21 +687,45 @@ def render_ats_html(
 
     edu_blocks: list[str] = []
     for edu in master_cv.get("education", []):
+        institution = str(edu.get("institution", "")).strip()
+        degree = str(edu.get("degree", "")).strip()
+        period = str(edu.get("period", "")).strip()
+        loc, modality = _split_location_and_modality(
+            str(edu.get("location", "")),
+            str(edu.get("modality", "")),
+        )
         details = str(edu.get("details", "")).strip()
-        details_html = f'<div class="edu-details">{escape(details)}</div>' if details else ""
+
+        title_parts = []
+        if institution:
+            title_parts.append(f"<strong>{escape(institution)}</strong>")
+        if degree:
+            title_parts.append(f'<span class="entry-degree">{escape(degree)}</span>')
+
+        meta_parts = []
+        if period:
+            meta_parts.append(f'<span class="period">{escape(period)}</span>')
+        if loc:
+            meta_parts.append(f'<span class="entry-location">{escape(loc)}</span>')
+        if modality:
+            meta_parts.append(f'<span class="entry-modality">{escape(modality)}</span>')
+
+        entry_lines = []
+        if title_parts:
+            entry_lines.append(f'        <div class="entry-title">{_join_pipe(title_parts)}</div>')
+        if meta_parts:
+            entry_lines.append(f'        <div class="entry-meta">{_join_pipe(meta_parts)}</div>')
+        if details:
+            entry_lines.append(f'        <div class="edu-details">{escape(details)}</div>')
+
         edu_blocks.append(
-            f"""      <article class="entry">
-        <div class="entry-header">
-          <strong>{escape(str(edu.get("degree", "")))}</strong>
-          <span class="period">{escape(str(edu.get("period", "")))}</span>
-        </div>
-        <div class="entry-sub">{escape(str(edu.get("institution", "")))}</div>
-        {details_html}
-      </article>"""
+            '      <article class="entry">\n'
+            + "\n".join(entry_lines)
+            + "\n      </article>"
         )
 
-    certs = [escape(str(c)) for c in master_cv.get("certifications", []) if str(c).strip()]
-    langs = [escape(str(l)) for l in master_cv.get("languages", []) if str(l).strip()]
+    certs = [escape(str(c).strip()) for c in master_cv.get("certifications", []) if str(c).strip()]
+    langs = [escape(str(l).strip()) for l in master_cv.get("languages", []) if str(l).strip()]
 
     certs_section = ""
     if certs or langs:
@@ -555,17 +733,17 @@ def render_ats_html(
         if certs and langs:
             certs_heading = labels["certs_and_langs"]
             extras.append(
-                f"        <li><strong>{labels['certifications']}:</strong> {' · '.join(certs)}</li>"
+                f"        <li><strong>{labels['certifications']}:</strong> {_join_pipe(certs)}</li>"
             )
             extras.append(
-                f"        <li><strong>{labels['languages']}:</strong> {' · '.join(langs)}</li>"
+                f"        <li><strong>{labels['languages']}:</strong> {_join_pipe(langs)}</li>"
             )
         elif certs:
             certs_heading = labels["certifications"]
-            extras.append(f"        <li>{' · '.join(certs)}</li>")
+            extras.append(f"        <li>{_join_pipe(certs)}</li>")
         else:
             certs_heading = labels["languages"]
-            extras.append(f"        <li>{' · '.join(langs)}</li>")
+            extras.append(f"        <li>{_join_pipe(langs)}</li>")
         certs_section = f"""    <section>
       <h2>{certs_heading}</h2>
       <ul class="compact-list">
@@ -596,7 +774,7 @@ def render_ats_html(
   <style>
     @page {{
       size: A4;
-      margin: 12mm 14mm;
+      margin: 10mm 12mm;
     }}
     * {{
       box-sizing: border-box;
@@ -607,88 +785,114 @@ def render_ats_html(
       font-family: "Segoe UI", Arial, Helvetica, sans-serif;
       color: #1a1a1a;
       background: #ffffff;
-      font-size: 9.5pt;
-      line-height: 1.35;
+      font-size: 9.1pt;
+      line-height: 1.3;
       max-width: 210mm;
       margin: 0 auto;
-      padding: 12mm 14mm;
+      padding: 10mm 12mm;
     }}
     @media print {{
-      body {{
+      html, body {{
+        width: 100%;
         padding: 0;
+        margin: 0;
         max-width: none;
+        -webkit-print-color-adjust: exact;
+        print-color-adjust: exact;
       }}
     }}
     header {{
+      display: block;
       border-bottom: 1.5px solid #1f2937;
-      padding-bottom: 6px;
-      margin-bottom: 10px;
+      padding-bottom: 5px;
+      margin-bottom: 7.5px;
     }}
     h1 {{
-      font-size: 16pt;
+      display: block;
+      font-size: 15.2pt;
       font-weight: 700;
       letter-spacing: 0.2px;
       color: #111827;
     }}
     .headline {{
-      font-size: 10pt;
+      display: block;
+      font-size: 9.6pt;
       font-weight: 600;
       color: #374151;
       margin-top: 2px;
     }}
     .contact {{
-      font-size: 8.5pt;
+      display: block;
+      font-size: 8.3pt;
       color: #4b5563;
-      margin-top: 4px;
+      margin-top: 3px;
     }}
     section {{
-      margin-bottom: 9px;
+      display: block;
+      margin-bottom: 7px;
+      break-inside: avoid;
       page-break-inside: avoid;
     }}
     h2 {{
-      font-size: 10pt;
+      display: block;
+      font-size: 9.4pt;
       font-weight: 700;
       text-transform: uppercase;
       letter-spacing: 0.6px;
       color: #111827;
       border-bottom: 1px solid #d1d5db;
       padding-bottom: 2px;
-      margin-bottom: 5px;
+      margin-bottom: 4px;
     }}
     .summary {{
+      display: block;
       text-align: left;
       color: #1f2937;
     }}
     .entry {{
-      margin-bottom: 6px;
+      display: block;
+      margin-bottom: 4.5px;
+      break-inside: avoid;
+      page-break-inside: avoid;
     }}
-    .entry-header {{
-      display: flex;
-      justify-content: space-between;
-      align-items: baseline;
-      gap: 10px;
+    .entry-title {{
+      display: block;
+      font-size: 9.1pt;
+      color: #111827;
+      line-height: 1.28;
     }}
-    .period {{
+    .entry-org,
+    .entry-degree,
+    .entry-link {{
+      font-weight: 600;
+      color: #1f2937;
+    }}
+    .entry-meta {{
+      display: block;
       font-size: 8.5pt;
       color: #4b5563;
-      white-space: nowrap;
+      margin-top: 1px;
+      margin-bottom: 2.5px;
     }}
-    .entry-sub {{
-      font-size: 9pt;
-      color: #374151;
-      font-style: italic;
-      margin-bottom: 3px;
+    .period {{
+      color: #4b5563;
+    }}
+    .sep {{
+      color: #6b7280;
+      font-weight: 400;
     }}
     .edu-details {{
-      font-size: 8.8pt;
+      display: block;
+      font-size: 8.6pt;
       color: #374151;
+      margin-top: 1px;
     }}
     ul {{
       margin-left: 16px;
       margin-top: 2px;
     }}
     li {{
-      margin-bottom: 2px;
+      margin-bottom: 1.8px;
     }}
     .compact-list {{
       list-style: none;
@@ -699,9 +903,7 @@ def render_ats_html(
 <body>
   <main>
     <header>
-      <h1>{full_name}</h1>
-      <div class="headline">{escape(headline)}</div>
-      <div class="contact">{contact_line}</div>
+{chr(10).join(header_lines)}
     </header>
 
     <section>
@@ -735,6 +937,43 @@ def render_ats_html(
 """
 
 
+def select_verified_achievements_for_offer(
+    result: EvaluationResult,
+    master_cv: dict[str, Any],
+    *,
+    budget: CVPageBudget | None = None,
+) -> list[dict[str, Any]]:
+    """Return flat list of verified achievements selected deterministically within CVPageBudget."""
+    if result.recommendation == REC_DISCARD:
+        return []
+
+    active_budget = budget or CVPageBudget()
+    headlines = master_cv.get("headlines", {})
+    summaries = master_cv.get("summaries", {})
+    headline = str(
+        headlines.get(result.primary_track)
+        or headlines.get("default")
+        or "Data & Analytics Analyst"
+    ).strip()
+    summary = str(
+        summaries.get(result.primary_track)
+        or summaries.get("default")
+        or ""
+    ).strip()
+    base_chars = len(headline) + len(summary)
+    selected_exps, selected_projs, _, _ = _select_verified_sections(
+        master_cv,
+        result,
+        active_budget,
+        base_chars,
+    )
+    selected: list[dict[str, Any]] = []
+    for section in (*selected_exps, *selected_projs):
+        for bullet in section.get("bullets", []):
+            selected.append(dict(bullet))
+    return selected
+
+
 def build_tailored_cv(
     result: EvaluationResult,
     master_cv: dict[str, Any],
@@ -742,11 +981,14 @@ def build_tailored_cv(
     budget: CVPageBudget | None = None,
     output_dir: Path | None = None,
     language: str | None = None,
+    summary_override: str | None = None,
+    bullet_overrides: dict[str, str] | None = None,
+    pdf_exporter: PdfExporter | None = None,
 ) -> BuiltCV | None:
-    """Build a 1-page ATS HTML CV strictly from verified master_cv items.
+    """Build a 1-page ATS HTML CV strictly from verified master_cv items (and optional PDF export).
 
     Returns None for discarded offers (recommendation == DESCARTAR).
-    Writes outputs/cv/<offer_id>.html only when output_dir is provided.
+    Writes outputs/cv/<stem>.html (and sibling .pdf when pdf_exporter is provided) only when output_dir is given.
     """
     if result.recommendation == REC_DISCARD:
         return None
@@ -774,6 +1016,29 @@ def build_tailored_cv(
         base_chars,
     )
 
+    # Apply guardrail-validated AI summary override while strictly respecting 1-page budget
+    if summary_override and summary_override.strip():
+        candidate_summary = " ".join(summary_override.split()).strip()
+        delta = len(candidate_summary) - len(summary)
+        if total_chars + delta <= active_budget.max_total_chars:
+            summary = candidate_summary
+            total_chars += delta
+
+    # Apply guardrail-validated AI bullet rewrites while strictly respecting 1-page budget
+    if bullet_overrides:
+        for section in (*selected_exps, *selected_projs):
+            for bullet in section.get("bullets", []):
+                bid = str(bullet.get("id") or "").strip()
+                if bid and bid in bullet_overrides:
+                    candidate_text = " ".join(str(bullet_overrides[bid]).split()).strip()
+                    if not candidate_text:
+                        continue
+                    old_text = str(bullet.get("text") or "")
+                    delta = len(candidate_text) - len(old_text)
+                    if total_chars + delta <= active_budget.max_total_chars:
+                        bullet["text"] = candidate_text
+                        total_chars += delta
+
     if output_dir is not None:
         output_dir.mkdir(parents=True, exist_ok=True)
 
@@ -795,8 +1060,20 @@ def build_tailored_cv(
         document_title=cv_stem,
     )
 
+    pdf_path: Path | None = None
+    pdf_warning: str | None = None
     if html_path is not None:
         html_path.write_text(html_content, encoding="utf-8")
+        if pdf_exporter is not None:
+            try:
+                pdf_path = export_cv_to_pdf(
+                    html_path,
+                    html_path.with_suffix(".pdf"),
+                    exporter=pdf_exporter,
+                )
+            except (ChromePdfExportError, OSError, FileNotFoundError, RuntimeError) as exc:
+                pdf_path = None
+                pdf_warning = f"PDF no generado (HTML conservado): {exc}"
 
     return BuiltCV(
         offer_id=result.offer.offer_id,
@@ -808,4 +1085,6 @@ def build_tailored_cv(
         total_chars=total_chars,
         html_content=html_content,
         html_path=html_path,
+        pdf_path=pdf_path,
+        pdf_warning=pdf_warning,
     )
