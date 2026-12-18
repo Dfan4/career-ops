@@ -25,17 +25,17 @@
     {
       "name": "Risk Analytics",
       "track": "risk_audit",
-      "keywords": ["risk analytics", "risk analyst", "analista de riesgos", "credit risk", "operational risk", "model risk", "riesgo operacional", "riesgo de credito"]
+      "keywords": ["risk data", "risk analytics", "risk analyst", "analista de riesgos", "credit risk", "operational risk", "model risk", "riesgo operacional", "riesgo de credito", "risk management"]
     },
     {
       "name": "Business Risk / Risk Audit Analyst",
       "track": "risk_audit",
-      "keywords": ["business risk", "risk audit", "risk audit analyst", "internal controls", "control interno", "it risk", "data risk", "compliance analytics", "auditoria de riesgos", "riesgos y control"]
+      "keywords": ["business risk", "grc", "risk audit", "risk audit analyst", "internal controls", "control interno", "it risk", "data risk", "compliance analytics", "auditoria de riesgos", "riesgos y control"]
     },
     {
       "name": "Junior AI / Data Consultant",
       "track": "ai_consulting",
-      "keywords": ["ai consultant", "data consultant", "consultor de datos", "consultor ia", "genai", "generative ai", "analytics consultant", "data & ai"]
+      "keywords": ["enterprise ai", "ai solutions", "ai analyst", "ai consultant", "data consultant", "consultor de datos", "consultor ia", "genai", "generative ai", "analytics consultant", "data & ai"]
     },
     {
       "name": "Operations & Automation",

@@ -40,7 +40,8 @@ Idiomas: español e inglés B2.
     assert res.breakdown.company_bonus == 0
     assert res.red_flags == []
     assert res.clarification_questions == []
-    assert res.score >= 90
+    # Tier 3 generic Data/BI Analyst (18/35) + Skills 35 + Loc 15 + Exp 15 + Bonus 0 = 83 (zero sector penalty)
+    assert res.score >= 80
     assert res.recommendation == REC_APPLY_NOW
 
 
@@ -478,3 +479,127 @@ source: jobspy:linkedin
         "descripción incompleta / bloqueada en descarga" in q.lower()
         for q in res.clarification_questions
     )
+
+
+def test_role_tier_hierarchy_risk_and_enterprise_ai_outrank_tier2_and_generic_data_analyst(
+    sample_profile: CandidateProfile,
+) -> None:
+    def _build_offer(title: str, extra_body: str = "") -> str:
+        return f"""---
+title: {title}
+company: Compañía Industrial Ibérica
+location: Madrid
+modality: Híbrido
+---
+Buscamos {title} en Madrid (modalidad híbrida) con 0-2 años de experiencia.
+Requisitos técnicos: SQL, Python, Power BI, Excel avanzado, ETL y reporting de KPIs.
+Idiomas: español e inglés B2/C1. {extra_body}
+"""
+
+    risk_data = _eval(_build_offer("Risk Data Analyst"), sample_profile)
+    enterprise_ai = _eval(_build_offer("Enterprise AI Analyst"), sample_profile)
+    grc_audit = _eval(_build_offer("Business Risk & GRC Analyst"), sample_profile)
+    process_auto = _eval(_build_offer("Process Automation Analyst"), sample_profile)
+
+    tier2_ai = _eval(
+        _build_offer(
+            "Data Analyst",
+            extra_body="Trabajarás con modelos de IA generativa, LLMs y automatización avanzada.",
+        ),
+        sample_profile,
+    )
+    tier2_bank_risk = _eval(
+        _build_offer(
+            "Operations Analyst",
+            extra_body="Proyecto en el área de banca y gestión de riesgos operativos.",
+        ),
+        sample_profile,
+    )
+
+    generic_data = _eval(_build_offer("Data Analyst"), sample_profile)
+    generic_reporting = _eval(_build_offer("Reporting Analyst"), sample_profile)
+
+    # Tier 1 = 35/35
+    for tier1 in (risk_data, enterprise_ai, grc_audit, process_auto):
+        assert tier1.breakdown.role_score == 35
+
+    assert risk_data.primary_track == "risk_audit"
+    assert enterprise_ai.primary_track == "ai_consulting"
+
+    # Tier 2 = 28/35
+    for tier2 in (tier2_ai, tier2_bank_risk):
+        assert tier2.breakdown.role_score == 28
+
+    # Tier 3 = 16-18/35
+    for tier3 in (generic_data, generic_reporting):
+        assert 16 <= tier3.breakdown.role_score <= 18
+
+    # Strict end-to-end score ordering: Tier 1 > Tier 2 > Tier 3
+    assert risk_data.score > tier2_ai.score > generic_data.score
+    assert enterprise_ai.score > tier2_ai.score > generic_data.score
+    assert risk_data.score - generic_data.score >= 15
+    assert enterprise_ai.score - generic_data.score >= 15
+    assert tier2_bank_risk.score > generic_reporting.score
+
+
+@pytest.mark.parametrize(
+    "location,modality",
+    [
+        ("Spain", ""),
+        ("España", ""),
+        ("Spain", "Híbrido"),
+        ("España", "Presencial"),
+    ],
+)
+def test_ambiguous_spain_location_without_madrid_or_remote_triggers_review_doubt(
+    location: str,
+    modality: str,
+    sample_profile: CandidateProfile,
+) -> None:
+    raw = f"""---
+title: Risk Data Analyst
+company: Santander
+location: {location}
+modality: {modality}
+---
+Buscamos Risk Data Analyst junior con 0-2 años de experiencia para el equipo corporativo.
+Requisitos técnicos: SQL, Python, Power BI, Excel avanzado, ETL, gestión de riesgos y KPIs.
+Idiomas: español e inglés C1. Entorno multinacional con desarrollo profesional continuo.
+"""
+    res = _eval(raw, sample_profile)
+    assert res.red_flags == []
+    assert res.recommendation != REC_APPLY_NOW
+    assert res.recommendation == REC_REVIEW_DOUBT
+    assert any(
+        "madrid" in q.lower() and ("remoto" in q.lower() or "remota" in q.lower())
+        for q in res.clarification_questions
+    )
+
+
+def test_spain_location_with_explicit_madrid_or_remote_or_other_city_behaves_correctly(
+    sample_profile: CandidateProfile,
+) -> None:
+    base_body = (
+        "Buscamos Risk Data Analyst junior con 0-2 años de experiencia. "
+        "Stack: SQL, Python, Power BI, Excel avanzado, ETL, gestión de riesgos y KPIs. "
+        "Idiomas: español e inglés fluido."
+    )
+
+    spain_remote = _eval(
+        f"---\ntitle: Risk Data Analyst\ncompany: Santander\nlocation: Spain\n---\nModalidad 100% remoto en España. {base_body}\n",
+        sample_profile,
+    )
+    assert spain_remote.recommendation == REC_APPLY_NOW
+
+    spain_madrid = _eval(
+        f"---\ntitle: Risk Data Analyst\ncompany: Santander\nlocation: Spain\n---\nOficinas en Madrid en formato híbrido. {base_body}\n",
+        sample_profile,
+    )
+    assert spain_madrid.recommendation == REC_APPLY_NOW
+
+    spain_barcelona = _eval(
+        f"---\ntitle: Risk Data Analyst\ncompany: Santander\nlocation: Spain\n---\nOficinas en Barcelona en formato híbrido. {base_body}\n",
+        sample_profile,
+    )
+    assert spain_barcelona.recommendation == REC_DISCARD
+    assert any("barcelona" in rf.lower() for rf in spain_barcelona.red_flags)

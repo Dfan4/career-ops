@@ -26,6 +26,7 @@
     "bi",
     "business intelligence",
     "risk",
+    "grc",
     "audit",
     "auditoria",
     "control",
@@ -58,33 +59,33 @@
   },
   "jobspy_queries": [
     {
-      "name": "data_bi",
-      "search_term": "Junior Data Analyst Power BI SQL",
+      "name": "risk_data_analytics",
+      "search_term": "Risk Data Analyst Analytics",
       "location": "Madrid"
     },
     {
-      "name": "risk_analytics",
-      "search_term": "Risk Analytics Analyst Junior",
+      "name": "business_risk_grc",
+      "search_term": "Business Risk GRC Audit Analyst",
       "location": "Madrid"
     },
     {
-      "name": "business_risk_audit",
-      "search_term": "Business Risk Audit Analyst",
+      "name": "enterprise_ai_genai",
+      "search_term": "Enterprise AI GenAI Analyst",
       "location": "Madrid"
     },
     {
-      "name": "operations_automation",
-      "search_term": "Operations Automation Analyst",
+      "name": "data_ai_solutions",
+      "search_term": "Data AI Solutions Analyst Python",
       "location": "Madrid"
     },
     {
-      "name": "graduate_data_risk",
-      "search_term": "Graduate Program Data Risk Analytics",
+      "name": "process_automation",
+      "search_term": "Process Automation Operations Analyst",
       "location": "Madrid"
     },
     {
-      "name": "ai_analytics_consulting",
-      "search_term": "Junior Data AI Analytics Consultant",
+      "name": "graduate_risk_ai",
+      "search_term": "Graduate Program Risk Data AI",
       "location": "Madrid"
     }
   ],

@@ -29,8 +29,13 @@ from career_ops.cv_builder import CVPageBudget, build_tailored_cv
 from career_ops.drafts import write_draft
 from career_ops.market import analyze_market_from_tracker
 from career_ops.models import (
+    QUEUE_STATUS_PRESENTED,
+    QUEUE_STATUS_QUEUED,
+    QUEUE_STATUS_SKIPPED,
     REC_DISCARD,
+    STATUS_DISCARDED,
     CandidateProfile,
+    CandidateQueueRecord,
     CollectedOffer,
     CollectionReport,
     CollectorError,
@@ -39,6 +44,7 @@ from career_ops.models import (
     MarketReport,
     OfferInput,
     SeenOfferRecord,
+    SkipResult,
     TrackerRecord,
     TrackerStatus,
 )
@@ -308,8 +314,173 @@ def append_seen_offers(
     return len(records)
 
 
+def load_candidates_queue(queue_path: Path) -> list[CandidateQueueRecord]:
+    """Load on-demand replacement queue records from data/tracker/candidates_queue.jsonl."""
+    if not queue_path.is_file():
+        return []
+    records: list[CandidateQueueRecord] = []
+    for line in queue_path.read_text(encoding="utf-8").splitlines():
+        raw = line.strip()
+        if not raw:
+            continue
+        try:
+            item = json.loads(raw)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(item, dict):
+            continue
+        rec = CandidateQueueRecord.from_dict(item)
+        if rec.offer_id:
+            records.append(rec)
+    return records
+
+
+def save_candidates_queue(
+    queue_path: Path,
+    records: list[CandidateQueueRecord],
+) -> None:
+    """Persist candidate queue records ordered by descending score."""
+    queue_path.parent.mkdir(parents=True, exist_ok=True)
+    ordered = sorted(records, key=lambda r: (-r.score, r.offer_id))
+    with queue_path.open("w", encoding="utf-8", newline="\n") as fh:
+        for rec in ordered:
+            fh.write(json.dumps(rec.to_dict(), ensure_ascii=False) + "\n")
+
+
+def get_candidate_queue(
+    *,
+    base_dir: Path | None = None,
+    include_all: bool = False,
+) -> list[CandidateQueueRecord]:
+    """Return candidate queue records ordered by score (pending queued only by default)."""
+    root = (base_dir or Path.cwd()).resolve()
+    paths = WorkspacePaths.from_base_dir(root)
+    records = load_candidates_queue(paths.candidates_queue_path)
+    records.sort(key=lambda r: (-r.score, r.offer_id))
+    if include_all:
+        return records
+    return [r for r in records if r.status == QUEUE_STATUS_QUEUED]
+
+
+def skip_offer(
+    offer_id: str,
+    *,
+    base_dir: Path | None = None,
+    profile: CandidateProfile | None = None,
+    profile_path: Path | None = None,
+    master_cv_path: Path | None = None,
+    cv_budget: CVPageBudget | None = None,
+    now: datetime | None = None,
+) -> SkipResult:
+    """Mark an offer as skipped (queue) & descartada (tracker), and promote next queued candidate."""
+    cleaned_id = offer_id.strip()
+    if not cleaned_id:
+        raise ValueError("El parámetro offer_id no puede estar vacío.")
+
+    root = (base_dir or Path.cwd()).resolve()
+    load_local_env(root)
+    paths = WorkspacePaths.from_base_dir(root)
+
+    queue_records = load_candidates_queue(paths.candidates_queue_path)
+    tracker_rows = load_tracker_rows(paths.tracker_path)
+
+    queue_rec = next((r for r in queue_records if r.offer_id == cleaned_id), None)
+    in_tracker = any(row.get("offer_id") == cleaned_id for row in tracker_rows)
+
+    if queue_rec is None and not in_tracker:
+        raise KeyError(
+            f"No se encontró ninguna oferta con offer_id='{cleaned_id}' ni en la cola ni en el tracker."
+        )
+
+    if queue_rec is not None and queue_rec.status == QUEUE_STATUS_SKIPPED:
+        raise ValueError(
+            f"La oferta '{cleaned_id}' ya fue rechazada (skipped) anteriormente."
+        )
+
+    ts = (now or datetime.now(timezone.utc)).isoformat(timespec="seconds")
+
+    if queue_rec is not None:
+        queue_rec.status = QUEUE_STATUS_SKIPPED
+        queue_rec.updated_at = ts
+
+    if in_tracker:
+        _tracker_update_application(
+            paths.tracker_path,
+            cleaned_id,
+            estado=STATUS_DISCARDED,
+        )
+
+    pending = [
+        r
+        for r in queue_records
+        if r.status == QUEUE_STATUS_QUEUED and r.offer_id != cleaned_id
+    ]
+    pending.sort(key=lambda r: (-r.score, r.offer_id))
+
+    if not pending:
+        if queue_records:
+            save_candidates_queue(paths.candidates_queue_path, queue_records)
+        return SkipResult(
+            skipped_offer_id=cleaned_id,
+            skipped_in_queue=queue_rec is not None,
+            skipped_in_tracker=in_tracker,
+            promoted=None,
+            remaining_queued=0,
+            message=(
+                f"Oferta '{cleaned_id}' marcada como descartada. "
+                "No quedan más ofertas candidatas en cola por encima del umbral."
+            ),
+        )
+
+    next_rec = pending[0]
+    md_content = next_rec.raw_markdown
+    if not md_content.strip():
+        md_content = CollectedOffer(
+            title=next_rec.title,
+            company=next_rec.company,
+            location=next_rec.location,
+            modality=next_rec.modality,
+            url=next_rec.url,
+            source=next_rec.source,
+            description="",
+        ).to_markdown()
+
+    paths.inbox_dir.mkdir(parents=True, exist_ok=True)
+    inbox_file = paths.inbox_dir / f"{next_rec.offer_id}.md"
+    inbox_file.write_text(md_content, encoding="utf-8")
+
+    promoted = evaluate_offer_file(
+        inbox_file,
+        base_dir=root,
+        profile=profile,
+        profile_path=profile_path,
+        master_cv_path=master_cv_path,
+        dry_run=False,
+        cv_budget=cv_budget,
+        now=now,
+    )
+
+    next_rec.status = QUEUE_STATUS_PRESENTED
+    next_rec.updated_at = ts
+    save_candidates_queue(paths.candidates_queue_path, queue_records)
+
+    remaining = sum(1 for r in queue_records if r.status == QUEUE_STATUS_QUEUED)
+    return SkipResult(
+        skipped_offer_id=cleaned_id,
+        skipped_in_queue=queue_rec is not None,
+        skipped_in_tracker=in_tracker,
+        promoted=promoted,
+        remaining_queued=remaining,
+        message=(
+            f"Oferta '{cleaned_id}' marcada como descartada. "
+            f"Promocionada '{promoted.offer.offer_id}' ({promoted.score}/100). "
+            f"Quedan {remaining} ofertas en cola."
+        ),
+    )
+
+
 def _build_dedup_index(paths: WorkspacePaths) -> tuple[set[str], set[str]]:
-    """Build known (offer_ids, normalized_urls) across tracker, seen_offers, archive, and inbox."""
+    """Build known (offer_ids, normalized_urls) across tracker, seen_offers, queue, archive, and inbox."""
     known_ids: set[str] = set()
     known_urls: set[str] = set()
 
@@ -324,6 +495,14 @@ def _build_dedup_index(paths: WorkspacePaths) -> tuple[set[str], set[str]]:
         if rec.offer_id:
             known_ids.add(rec.offer_id)
         norm_url = normalize_url(rec.normalized_url)
+        if norm_url:
+            known_urls.add(norm_url)
+
+    # 2b. Candidate replacement queue (candidates_queue.jsonl)
+    for qrec in load_candidates_queue(paths.candidates_queue_path):
+        if qrec.offer_id:
+            known_ids.add(qrec.offer_id)
+        norm_url = normalize_url(qrec.normalized_url or qrec.url)
         if norm_url:
             known_urls.add(norm_url)
 
@@ -370,6 +549,25 @@ def _build_dedup_index(paths: WorkspacePaths) -> tuple[set[str], set[str]]:
     return known_ids, known_urls
 
 
+def select_eligible_candidates(
+    evaluations: list[EvaluationResult],
+    *,
+    min_score: int = 70,
+) -> list[EvaluationResult]:
+    """Return all valid candidate offers (score >= min_score, != DESCARTAR, complete description) sorted by score."""
+    eligible = [
+        res
+        for res in evaluations
+        if (
+            res.score >= min_score
+            and res.recommendation != REC_DISCARD
+            and not is_incomplete_description_result(res)
+        )
+    ]
+    eligible.sort(key=lambda r: (-r.score, r.offer.offer_id))
+    return eligible
+
+
 def select_daily_top_k(
     evaluations: list[EvaluationResult],
     *,
@@ -382,17 +580,7 @@ def select_daily_top_k(
     """
     if top_k <= 0:
         return []
-    eligible = [
-        res
-        for res in evaluations
-        if (
-            res.score >= min_score
-            and res.recommendation != REC_DISCARD
-            and not is_incomplete_description_result(res)
-        )
-    ]
-    eligible.sort(key=lambda r: (-r.score, r.offer.offer_id))
-    return eligible[:top_k]
+    return select_eligible_candidates(evaluations, min_score=min_score)[:top_k]
 
 
 def _resolve_collectors(
@@ -497,6 +685,7 @@ def collect_offers(
     evaluations: list[EvaluationResult] = []
     top_k_results: list[EvaluationResult] = []
     seen_recorded_count = 0
+    queued_count = 0
 
     if evaluate:
         active_profile = profile or load_profile(
@@ -516,11 +705,12 @@ def collect_offers(
             evaluations.append(eval_res)
             by_offer_id[eval_res.offer.offer_id] = (offer, md_text, norm_url)
 
-        preliminary_top_k = select_daily_top_k(
+        eligible_candidates = select_eligible_candidates(
             evaluations,
-            top_k=effective_top_k,
             min_score=effective_min_score,
         )
+        preliminary_top_k = eligible_candidates[:effective_top_k]
+        queued_count = max(0, len(eligible_candidates) - len(preliminary_top_k))
 
         if dry_run:
             top_k_results = preliminary_top_k
@@ -564,6 +754,40 @@ def collect_offers(
                 top_k_results.append(persisted)
                 persisted_by_id[oid] = persisted
 
+            if eligible_candidates:
+                existing_queue = load_candidates_queue(paths.candidates_queue_path)
+                queue_by_id = {rec.offer_id: rec for rec in existing_queue}
+                presented_ids = {res.offer.offer_id for res in preliminary_top_k}
+                for res in eligible_candidates:
+                    oid = res.offer.offer_id
+                    if oid in queue_by_id:
+                        continue
+                    _, md_text, norm_url = by_offer_id[oid]
+                    queue_by_id[oid] = CandidateQueueRecord(
+                        offer_id=oid,
+                        status=(
+                            QUEUE_STATUS_PRESENTED
+                            if oid in presented_ids
+                            else QUEUE_STATUS_QUEUED
+                        ),
+                        score=res.score,
+                        recommendation=res.recommendation,
+                        title=res.offer.title,
+                        company=res.offer.company,
+                        location=res.offer.location,
+                        modality=res.offer.modality,
+                        url=res.offer.url,
+                        normalized_url=norm_url,
+                        source=res.offer.source,
+                        min_score=effective_min_score,
+                        queued_at=ts,
+                        updated_at=ts,
+                        raw_markdown=md_text,
+                    )
+                save_candidates_queue(
+                    paths.candidates_queue_path, list(queue_by_id.values())
+                )
+
             evaluations = [
                 persisted_by_id.get(res.offer.offer_id, res) for res in evaluations
             ]
@@ -591,4 +815,5 @@ def collect_offers(
         evaluations=evaluations,
         top_k_results=top_k_results,
         seen_recorded_count=seen_recorded_count,
+        queued_count=queued_count,
     )

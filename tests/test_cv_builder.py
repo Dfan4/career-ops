@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from copy import deepcopy
+import json
 from pathlib import Path
+import re
 
 import pytest
 
@@ -222,3 +224,169 @@ def test_pdf_exporter_interface_for_phase_2(tmp_path: Path) -> None:
     pdf_out = export_cv_to_pdf(html_file, exporter=DummyPdfExporter())
     assert pdf_out == html_file.with_suffix(".pdf")
     assert pdf_out.read_bytes().startswith(b"%PDF-")
+
+
+def test_clean_cv_filename_ascii_normalization_title_tag_and_tracker_persistence(
+    isolated_workspace: Path,
+    sample_profile: CandidateProfile,
+    sample_master_cv: dict,
+) -> None:
+    from career_ops.service import evaluate_offer_text
+    from career_ops.tracker import load_tracker_rows
+
+    custom_cv = deepcopy(sample_master_cv)
+    custom_cv["candidate"]["full_name"] = "Íñigo Peña Álvarez"
+    custom_cv_path = isolated_workspace / "data" / "custom_cv.json"
+    custom_cv_path.write_text(json.dumps(custom_cv, ensure_ascii=False), encoding="utf-8")
+
+    raw = """---
+title: Risk Data & Analytics Specialist
+company: Banco Español de Crédito, S.A.
+location: Madrid
+modality: Híbrido
+---
+Buscamos Risk Data Analyst junior en Madrid modalidad híbrida con 0-2 años de experiencia.
+Requisitos técnicos: SQL, Python, Power BI, Excel avanzado, ETL, gestión de riesgos y KPIs.
+Idiomas: español e inglés fluido.
+"""
+    res = evaluate_offer_text(
+        raw,
+        base_dir=isolated_workspace,
+        profile=sample_profile,
+        master_cv_path=custom_cv_path,
+        dry_run=False,
+    )
+
+    assert res.cv_html_path is not None
+    assert res.cv_html_path.is_file()
+    expected_stem = "Inigo_Pena_CV_Banco_Espanol_De_Credito_Risk_Data"
+    assert res.cv_html_path.name == f"{expected_stem}.html"
+    assert re.fullmatch(r"[A-Za-z0-9_]+\.html", res.cv_html_path.name)
+
+    html = res.cv_html_path.read_text(encoding="utf-8")
+    assert f"<title>{expected_stem}</title>" in html
+    assert f'name="career-ops-offer-id" content="{res.offer.offer_id}"' in html
+
+    # offer_id remains intact in archive/, drafts/, and applications.csv
+    assert res.archive_path is not None and res.archive_path.name == f"{res.offer.offer_id}.md"
+    assert res.draft_path is not None and res.draft_path.name == f"{res.offer.offer_id}.md"
+    rows = load_tracker_rows(isolated_workspace / "data" / "tracker" / "applications.csv")
+    assert len(rows) == 1
+    assert rows[0]["offer_id"] == res.offer.offer_id
+    assert rows[0]["cv_html_path"] == str(res.cv_html_path)
+
+    # Also verify S.L. and Inc. suffix stripping
+    for company_raw, expected_company_part in (
+        ("Tecnología Ibérica S.L.", "Tecnologia_Iberica"),
+        ("Stripe, Inc.", "Stripe"),
+    ):
+        offer_raw = f"""---
+title: Enterprise AI Analyst
+company: {company_raw}
+location: Madrid
+modality: Híbrido
+---
+0-2 años en Madrid híbrido. SQL, Python, Power BI, Excel, IA generativa y automatización.
+"""
+        scored = score_offer(parse_offer(OfferInput(raw_text=offer_raw)), sample_profile)
+        built = build_tailored_cv(scored, sample_master_cv, output_dir=isolated_workspace / "outputs" / "cv")
+        assert built is not None and built.html_path is not None
+        assert built.html_path.name == f"Alex_Navarro_CV_{expected_company_part}_Enterprise_AI.html"
+        assert f"<title>{built.html_path.stem}</title>" in built.html_content
+
+
+def test_cv_filename_idempotency_and_collision_resolution_for_same_company(
+    tmp_path: Path,
+    sample_profile: CandidateProfile,
+    sample_master_cv: dict,
+) -> None:
+    cv_dir = tmp_path / "cv"
+    body = (
+        "Posición junior en Madrid en modalidad híbrida (0-2 años de experiencia). "
+        "Stack técnico: SQL, Python, Power BI, Excel avanzado, ETL, gestión de riesgos y KPIs."
+    )
+
+    offer_1 = parse_offer(
+        OfferInput(
+            raw_text=(
+                f"---\ntitle: Risk Data Analyst\ncompany: Santander S.A.\nlocation: Madrid\nmodality: Híbrido\n---\n{body}\n"
+            )
+        )
+    )
+    offer_2 = parse_offer(
+        OfferInput(
+            raw_text=(
+                f"---\ntitle: Risk Data Engineer\ncompany: Santander S.A.\nlocation: Madrid\nmodality: Híbrido\n---\n{body}\n"
+            )
+        )
+    )
+    offer_3 = parse_offer(
+        OfferInput(
+            raw_text=(
+                f"---\ntitle: Risk Data\ncompany: Santander S.A.\nlocation: Madrid\nmodality: Híbrido\n---\n{body}\n"
+            )
+        )
+    )
+
+    assert len({offer_1.offer_id, offer_2.offer_id, offer_3.offer_id}) == 3
+
+    res_1 = score_offer(offer_1, sample_profile)
+    res_2 = score_offer(offer_2, sample_profile)
+    res_3 = score_offer(offer_3, sample_profile)
+
+    built_1a = build_tailored_cv(res_1, sample_master_cv, output_dir=cv_dir)
+    assert built_1a is not None and built_1a.html_path is not None
+    assert built_1a.html_path.name == "Alex_Navarro_CV_Santander_Risk_Data.html"
+
+    # Re-building the same offer_id is strictly idempotent (overwrites same file, no _2)
+    built_1b = build_tailored_cv(res_1, sample_master_cv, output_dir=cv_dir)
+    assert built_1b is not None and built_1b.html_path == built_1a.html_path
+    assert len(list(cv_dir.glob("*.html"))) == 1
+
+    # Different offer_id with same company + first 2 words -> appends 3rd word of title
+    built_2a = build_tailored_cv(res_2, sample_master_cv, output_dir=cv_dir)
+    assert built_2a is not None and built_2a.html_path is not None
+    assert built_2a.html_path.name == "Alex_Navarro_CV_Santander_Risk_Data_Engineer.html"
+    assert f"<title>{built_2a.html_path.stem}</title>" in built_2a.html_content
+
+    # Re-building offer_2 is also idempotent
+    built_2b = build_tailored_cv(res_2, sample_master_cv, output_dir=cv_dir)
+    assert built_2b is not None and built_2b.html_path == built_2a.html_path
+
+    # Different offer_id with only 2 words (no 3rd word) -> falls back to _2 suffix
+    built_3 = build_tailored_cv(res_3, sample_master_cv, output_dir=cv_dir)
+    assert built_3 is not None and built_3.html_path is not None
+    assert built_3.html_path.name == "Alex_Navarro_CV_Santander_Risk_Data_2.html"
+    assert f"<title>{built_3.html_path.stem}</title>" in built_3.html_content
+
+    assert len(list(cv_dir.glob("*.html"))) == 3
+
+
+def test_no_hardcoded_pii_in_src() -> None:
+    repo_root = Path(__file__).resolve().parent.parent
+    src_dir = repo_root / "src"
+    py_files = sorted(src_dir.rglob("*.py"))
+    assert py_files
+
+    email_re = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+    phone_re = re.compile(r"\+34\s*[6789]\d{2}[\s-]?\d{3}[\s-]?\d{3}")
+    profile_url_re = re.compile(r"(?:linkedin\.com/in/|github\.com/)[\w-]+", re.IGNORECASE)
+
+    forbidden_literals = ["alex navarro", "navarro gomez", "alex_navarro"]
+    real_cv_path = repo_root / "data" / "master_cv.json"
+    if real_cv_path.is_file():
+        real_cv = json.loads(real_cv_path.read_text(encoding="utf-8"))
+        cand = real_cv.get("candidate", {})
+        for key in ("full_name", "email", "phone", "linkedin", "github"):
+            val = str(cand.get(key) or "").strip().lower()
+            if val and len(val) >= 5:
+                forbidden_literals.append(val)
+
+    for py_file in py_files:
+        text = py_file.read_text(encoding="utf-8")
+        lowered = text.lower()
+        assert not email_re.search(text), f"Email literal found in {py_file}"
+        assert not phone_re.search(text), f"Phone literal found in {py_file}"
+        assert not profile_url_re.search(text), f"Profile URL literal found in {py_file}"
+        for forbidden in forbidden_literals:
+            assert forbidden not in lowered, f"Hardcoded PII '{forbidden}' found in {py_file}"

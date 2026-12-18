@@ -7,6 +7,7 @@ from html import escape
 from pathlib import Path
 import re
 from typing import Any, Protocol
+import unicodedata
 
 from career_ops.models import REC_DISCARD, BuiltCV, EvaluationResult
 from career_ops.parser import normalize_text
@@ -200,6 +201,220 @@ def _select_verified_sections(
 
 DEFAULT_CV_LANGUAGE = "en"
 
+_CV_OFFER_ID_META_RE = re.compile(
+    r'<meta\s+name="career-ops-offer-id"\s+content="([^"]+)"\s*/?>',
+    re.IGNORECASE,
+)
+
+_CORPORATE_SUFFIX_RE = re.compile(
+    r"(?:[\s,.\-]+)(?:"
+    r"s\.?\s*a\.?\s*u\.?|"
+    r"s\.?\s*a\.?\s*s\.?|"
+    r"s\.?\s*a\.?|"
+    r"s\.?\s*l\.?\s*u\.?|"
+    r"s\.?\s*l\.?\s*n\.?\s*e\.?|"
+    r"s\.?\s*l\.?|"
+    r"s\.?\s*r\.?\s*l\.?|"
+    r"s\.?\s*c\.?|"
+    r"s\.?\s*p\.?\s*a\.?|"
+    r"inc\.?|incorporated|"
+    r"ltd\.?|limited|"
+    r"l\.?\s*l\.?\s*c\.?|"
+    r"l\.?\s*l\.?\s*p\.?|"
+    r"corp\.?|corporation|"
+    r"gmbh|"
+    r"b\.?\s*v\.?|"
+    r"n\.?\s*v\.?|"
+    r"p\.?\s*l\.?\s*c\.?|"
+    r"sarl|"
+    r"ag|"
+    r"se"
+    r")\.?$",
+    re.IGNORECASE,
+)
+
+_TITLE_STOPWORDS: frozenset[str] = frozenset(
+    {
+        "de",
+        "del",
+        "la",
+        "las",
+        "los",
+        "el",
+        "en",
+        "y",
+        "e",
+        "o",
+        "a",
+        "al",
+        "para",
+        "por",
+        "con",
+        "of",
+        "in",
+        "for",
+        "and",
+        "or",
+        "the",
+        "to",
+        "with",
+        "at",
+        "on",
+    }
+)
+
+_EXTRA_ASCII_MAP: dict[str, str] = {
+    "ß": "ss",
+    "ø": "o",
+    "Ø": "O",
+    "ł": "l",
+    "Ł": "L",
+    "æ": "ae",
+    "Æ": "AE",
+    "œ": "oe",
+    "Œ": "OE",
+    "đ": "d",
+    "Đ": "D",
+}
+
+
+def _to_ascii(text: str) -> str:
+    """Convert text to clean ASCII (strips accents, converts ñ -> n, preserves case)."""
+    translated = "".join(_EXTRA_ASCII_MAP.get(ch, ch) for ch in str(text or ""))
+    decomposed = unicodedata.normalize("NFD", translated)
+    stripped = "".join(ch for ch in decomposed if unicodedata.category(ch) != "Mn")
+    return stripped.encode("ascii", "ignore").decode("ascii")
+
+
+def _format_filename_token(token: str) -> str:
+    cleaned = re.sub(r"[^A-Za-z0-9]", "", token)
+    if not cleaned:
+        return ""
+    if cleaned.isupper() and len(cleaned) <= 6:
+        return cleaned
+    if any(ch.isupper() for ch in cleaned[1:]):
+        return cleaned[0].upper() + cleaned[1:]
+    return cleaned[0].upper() + cleaned[1:].lower()
+
+
+def _extract_candidate_name_parts(
+    master_cv: dict[str, Any],
+    *,
+    lang_code: str = DEFAULT_CV_LANGUAGE,
+) -> list[str]:
+    """Dynamically extract <Nombre> and <PrimerApellido> from master_cv.json without PII hardcoding."""
+    raw_name = str(master_cv.get("candidate", {}).get("full_name") or "").strip()
+    ascii_name = _to_ascii(raw_name)
+    tokens = [_format_filename_token(t) for t in re.findall(r"[A-Za-z0-9]+", ascii_name)]
+    tokens = [t for t in tokens if t]
+    if not tokens:
+        return [_CV_LABELS[lang_code]["default_candidate"]]
+    return tokens[:2]
+
+
+def _clean_company_for_filename(company: str) -> str:
+    """ASCII-normalize company name and strip corporate suffixes (S.A., S.L., Inc., etc.)."""
+    ascii_company = _to_ascii(company).strip()
+    while ascii_company:
+        match = _CORPORATE_SUFFIX_RE.search(ascii_company)
+        if not match:
+            break
+        candidate = ascii_company[: match.start()].strip(" ,.-")
+        if not candidate:
+            break
+        ascii_company = candidate
+
+    tokens = [_format_filename_token(t) for t in re.findall(r"[A-Za-z0-9]+", ascii_company)]
+    tokens = [t for t in tokens if t]
+    if not tokens:
+        return "Company"
+    return "_".join(tokens[:4])
+
+
+def _extract_title_words_for_filename(title: str) -> list[str]:
+    """Extract clean ASCII words from the offer title for the CV filename."""
+    ascii_title = _to_ascii(title)
+    raw_tokens = [t for t in re.findall(r"[A-Za-z0-9]+", ascii_title) if t]
+    meaningful = [t for t in raw_tokens if t.lower() not in _TITLE_STOPWORDS]
+    chosen = meaningful if len(meaningful) >= 2 else (meaningful or raw_tokens)
+    formatted = [_format_filename_token(t) for t in chosen]
+    formatted = [t for t in formatted if t]
+    return formatted or ["Role"]
+
+
+def build_clean_cv_stem(
+    master_cv: dict[str, Any],
+    *,
+    company: str,
+    title: str,
+    title_word_count: int = 2,
+    language: str | None = None,
+) -> tuple[str, list[str]]:
+    """Build ASCII Windows/ATS-safe CV filename stem: <Nombre>_<PrimerApellido>_CV_<Empresa>_<P1>_<P2>."""
+    lang_code = _resolve_language(master_cv, language=language)
+    name_parts = _extract_candidate_name_parts(master_cv, lang_code=lang_code)
+    clean_company = _clean_company_for_filename(company)
+    title_words = _extract_title_words_for_filename(title)
+    selected_title_words = title_words[: max(1, title_word_count)]
+    stem = "_".join([*name_parts, "CV", clean_company, *selected_title_words])
+    return stem, title_words
+
+
+def _read_existing_cv_offer_id(html_path: Path) -> str | None:
+    try:
+        head = html_path.read_text(encoding="utf-8")[:2048]
+    except OSError:
+        return None
+    match = _CV_OFFER_ID_META_RE.search(head)
+    if match:
+        return match.group(1).strip()
+    return None
+
+
+def resolve_cv_stem_and_path(
+    result: EvaluationResult,
+    master_cv: dict[str, Any],
+    *,
+    output_dir: Path | None = None,
+    language: str | None = None,
+) -> tuple[str, Path | None]:
+    """Resolve clean CV filename stem and path, idempotent per offer_id with collision handling."""
+    base_stem, title_words = build_clean_cv_stem(
+        master_cv,
+        company=result.offer.company,
+        title=result.offer.title,
+        title_word_count=2,
+        language=language,
+    )
+    if output_dir is None:
+        return base_stem, None
+
+    target_offer_id = result.offer.offer_id
+    candidates: list[str] = [base_stem]
+    if len(title_words) >= 3:
+        third_stem = f"{base_stem}_{title_words[2]}"
+        if third_stem not in candidates:
+            candidates.append(third_stem)
+
+    for stem in candidates:
+        candidate_path = output_dir / f"{stem}.html"
+        if not candidate_path.exists():
+            return stem, candidate_path
+        existing_oid = _read_existing_cv_offer_id(candidate_path)
+        if existing_oid == target_offer_id:
+            return stem, candidate_path
+
+    counter = 2
+    while True:
+        numbered_stem = f"{base_stem}_{counter}"
+        candidate_path = output_dir / f"{numbered_stem}.html"
+        if not candidate_path.exists():
+            return numbered_stem, candidate_path
+        existing_oid = _read_existing_cv_offer_id(candidate_path)
+        if existing_oid == target_offer_id:
+            return numbered_stem, candidate_path
+        counter += 1
+
 _CV_LABELS: dict[str, dict[str, str]] = {
     "en": {
         "lang": "en",
@@ -252,6 +467,7 @@ def render_ats_html(
     selected_experiences: list[dict[str, Any]],
     selected_projects: list[dict[str, Any]],
     language: str | None = None,
+    document_title: str | None = None,
 ) -> str:
     """Render a sober, single-column ATS-compliant 1-page A4 HTML resume."""
     lang_code = _resolve_language(master_cv, language=language)
@@ -364,13 +580,19 @@ def render_ats_html(
 {chr(10).join(proj_blocks)}
     </section>"""
 
+    title_text = (
+        escape(document_title)
+        if document_title
+        else f"CV — {full_name} ({escape(offer_id)})"
+    )
+
     return f"""<!DOCTYPE html>
 <html lang="{labels['lang']}">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="career-ops-offer-id" content="{escape(offer_id)}">
-  <title>CV — {full_name} ({escape(offer_id)})</title>
+  <title>{title_text}</title>
   <style>
     @page {{
       size: A4;
@@ -552,6 +774,16 @@ def build_tailored_cv(
         base_chars,
     )
 
+    if output_dir is not None:
+        output_dir.mkdir(parents=True, exist_ok=True)
+
+    cv_stem, html_path = resolve_cv_stem_and_path(
+        result,
+        master_cv,
+        output_dir=output_dir,
+        language=language,
+    )
+
     html_content = render_ats_html(
         master_cv,
         offer_id=result.offer.offer_id,
@@ -560,12 +792,10 @@ def build_tailored_cv(
         selected_experiences=selected_exps,
         selected_projects=selected_projs,
         language=language,
+        document_title=cv_stem,
     )
 
-    html_path: Path | None = None
-    if output_dir is not None:
-        output_dir.mkdir(parents=True, exist_ok=True)
-        html_path = output_dir / f"{result.offer.offer_id}.html"
+    if html_path is not None:
         html_path.write_text(html_content, encoding="utf-8")
 
     return BuiltCV(

@@ -28,6 +28,11 @@ STATUS_DISCARDED = "descartada"
 STATUS_REJECTED = "rechazada"
 STATUS_WITHDRAWN = "retirada"
 
+# Candidate queue statuses (on-demand replacement queue)
+QUEUE_STATUS_PRESENTED = "presented"
+QUEUE_STATUS_QUEUED = "queued"
+QUEUE_STATUS_SKIPPED = "skipped"
+
 STANDARD_STATUSES = (
     STATUS_PENDING,
     STATUS_SENT,
@@ -330,6 +335,7 @@ DEFAULT_ATS_TITLE_KEYWORDS: tuple[str, ...] = (
     "bi",
     "business intelligence",
     "risk",
+    "grc",
     "audit",
     "auditoria",
     "control",
@@ -523,6 +529,68 @@ class SeenOfferRecord:
 
 
 @dataclass
+class CandidateQueueRecord:
+    offer_id: str
+    status: str  # "presented" | "queued" | "skipped"
+    score: int
+    recommendation: str
+    title: str
+    company: str
+    location: str
+    modality: str
+    url: str
+    normalized_url: str
+    source: str
+    min_score: int
+    queued_at: str
+    updated_at: str
+    raw_markdown: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "CandidateQueueRecord":
+        return cls(
+            offer_id=str(data.get("offer_id") or "").strip(),
+            status=str(data.get("status") or QUEUE_STATUS_QUEUED).strip().lower(),
+            score=int(data.get("score") or 0),
+            recommendation=str(data.get("recommendation") or "").strip(),
+            title=str(data.get("title") or "").strip(),
+            company=str(data.get("company") or "").strip(),
+            location=str(data.get("location") or "").strip(),
+            modality=str(data.get("modality") or "").strip(),
+            url=str(data.get("url") or "").strip(),
+            normalized_url=str(data.get("normalized_url") or "").strip(),
+            source=str(data.get("source") or "").strip(),
+            min_score=int(data.get("min_score") or 70),
+            queued_at=str(data.get("queued_at") or "").strip(),
+            updated_at=str(data.get("updated_at") or "").strip(),
+            raw_markdown=str(data.get("raw_markdown") or ""),
+        )
+
+
+@dataclass
+class SkipResult:
+    skipped_offer_id: str
+    skipped_in_queue: bool
+    skipped_in_tracker: bool
+    promoted: EvaluationResult | None = None
+    remaining_queued: int = 0
+    message: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "skipped_offer_id": self.skipped_offer_id,
+            "skipped_in_queue": self.skipped_in_queue,
+            "skipped_in_tracker": self.skipped_in_tracker,
+            "promoted": self.promoted.to_dict() if self.promoted else None,
+            "remaining_queued": self.remaining_queued,
+            "message": self.message,
+        }
+
+
+@dataclass
 class CollectionReport:
     source_filter: str
     dry_run: bool
@@ -539,6 +607,7 @@ class CollectionReport:
     evaluations: list[EvaluationResult] = field(default_factory=list)
     top_k_results: list[EvaluationResult] = field(default_factory=list)
     seen_recorded_count: int = 0
+    queued_count: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -552,6 +621,7 @@ class CollectionReport:
             "effective_top_k": self.effective_top_k,
             "effective_min_score": self.effective_min_score,
             "seen_recorded_count": self.seen_recorded_count,
+            "queued_count": self.queued_count,
             "saved_paths": [str(p) for p in self.saved_paths],
             "errors": [asdict(err) for err in self.errors],
             "top_k_results": [r.to_dict() for r in self.top_k_results],

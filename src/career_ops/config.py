@@ -21,6 +21,7 @@ class WorkspacePaths:
     archive_dir: Path
     tracker_path: Path
     seen_offers_path: Path
+    candidates_queue_path: Path
     outputs_dir: Path
     drafts_dir: Path
     cv_dir: Path
@@ -37,6 +38,7 @@ class WorkspacePaths:
             archive_dir=data_dir / "archive",
             tracker_path=data_dir / "tracker" / "applications.csv",
             seen_offers_path=data_dir / "tracker" / "seen_offers.jsonl",
+            candidates_queue_path=data_dir / "tracker" / "candidates_queue.jsonl",
             outputs_dir=outputs_dir,
             drafts_dir=outputs_dir / "drafts",
             cv_dir=outputs_dir / "cv",

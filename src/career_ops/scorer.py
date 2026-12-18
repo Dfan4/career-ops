@@ -210,6 +210,168 @@ _JUNIOR_SIGNALS: tuple[str, ...] = (
     "junior talent",
 )
 
+# Role Tier hierarchy (bloque Rol / 35 pts):
+# - Tier 1 (35/35): Risk Data / Risk Analytics / Business Risk / GRC / Risk Audit
+#                   & Enterprise AI / GenAI / AI Solutions / Process Automation.
+# - Tier 2 (28/35): Data / BI / Operations Analyst explicitly mentioning AI, LLMs,
+#                   advanced automation, or banking/risk.
+# - Tier 3 (16-18/35): Generic Data / Reporting Analyst without AI, automation, or risk.
+ROLE_TIER_1_SCORE: int = 35
+ROLE_TIER_2_SCORE: int = 28
+ROLE_TIER_3_JUNIOR_SCORE: int = 18
+ROLE_TIER_3_TITLE_SCORE: int = 17
+ROLE_TIER_3_BODY_SCORE: int = 16
+
+_TIER1_ROLE_GROUPS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
+    (
+        "risk_audit",
+        "Risk Data / GRC / Risk Audit",
+        (
+            "risk data",
+            "risk analytics",
+            "risk analyst",
+            "analista de riesgos",
+            "analista de riesgo",
+            "business risk",
+            "grc",
+            "governance risk",
+            "risk audit",
+            "risk audit analyst",
+            "risk management",
+            "credit risk",
+            "operational risk",
+            "model risk",
+            "fraud risk",
+            "market risk",
+            "it risk",
+            "data risk",
+            "compliance analytics",
+            "auditoria de riesgos",
+            "auditoria de datos",
+            "riesgo operacional",
+            "riesgo de credito",
+            "riesgos y control",
+            "gestion de riesgos",
+        ),
+    ),
+    (
+        "ai_consulting",
+        "Enterprise AI / GenAI / AI Solutions",
+        (
+            "enterprise ai",
+            "genai",
+            "generative ai",
+            "ia generativa",
+            "ai solutions",
+            "ai analyst",
+            "analista ia",
+            "analista de ia",
+            "ai consultant",
+            "consultor ia",
+            "consultor de ia",
+            "ai & data",
+            "data & ai",
+            "data and ai",
+            "ai engineer",
+            "ai specialist",
+            "llm",
+            "ai automation",
+            "ai operations",
+            "agentic ai",
+        ),
+    ),
+    (
+        "ops_automation",
+        "Process Automation",
+        (
+            "process automation",
+            "automatizacion de procesos",
+            "intelligent automation",
+            "hyperautomation",
+            "hiperautomatizacion",
+            "operations & automation",
+            "operations automation",
+            "automation analyst",
+            "analista de automatizacion",
+            "automation specialist",
+            "rpa",
+        ),
+    ),
+)
+
+_TIER2_DIFFERENTIATOR_SIGNALS: tuple[str, ...] = (
+    # IA / LLMs / GenAI
+    "ia",
+    "ai",
+    "inteligencia artificial",
+    "artificial intelligence",
+    "llm",
+    "llms",
+    "genai",
+    "generative ai",
+    "ia generativa",
+    "rag",
+    "agentes ia",
+    "ai agents",
+    "agentic",
+    "prompt engineering",
+    "machine learning",
+    "nlp",
+    "openai",
+    "copilot",
+    # Automatizacion avanzada
+    "automatizacion",
+    "automation",
+    "process automation",
+    "automatizacion de procesos",
+    "power automate",
+    "rpa",
+    "n8n",
+    "orquestacion",
+    "orchestration",
+    "workflows",
+    "workflow automation",
+    "hyperautomation",
+    "hiperautomatizacion",
+    # Banca / Riesgos / GRC / Control
+    "banca",
+    "banking",
+    "entidad financiera",
+    "fintech",
+    "riesgo",
+    "riesgos",
+    "risk",
+    "grc",
+    "risk analytics",
+    "business risk",
+    "risk audit",
+    "control interno",
+    "controles internos",
+    "internal controls",
+    "compliance",
+    "cumplimiento normativo",
+    "fraude",
+    "fraud",
+    "basilea",
+    "basel",
+    "dora",
+    "kyc",
+    "aml",
+)
+
+_GENERIC_ANALYST_TITLE_TERMS: tuple[str, ...] = (
+    "data analyst",
+    "analista de datos",
+    "reporting analyst",
+    "bi analyst",
+    "business intelligence",
+    "business analyst",
+    "operations analyst",
+    "analytics analyst",
+    "data & bi",
+    "bi & reporting",
+)
+
 _SENIOR_TITLE_SIGNALS: tuple[str, ...] = (
     "senior",
     "sr",
@@ -392,44 +554,91 @@ def _check_role_and_exclusions(
             f"Rol excluido (auditoría financiera/contable clásica): detectado '{classical_body_hits[0]}'."
         )
 
-    # 3. Target role matching (0-35)
+    # 3. Target role matching with Tier hierarchy (0-35)
     matched_roles: list[str] = []
-    role_scores: list[tuple[int, str, str]] = []
+    title_matched_tracks: list[str] = []
+    body_matched_tracks: list[str] = []
 
     for role in profile.target_roles:
         title_hits = _any_term(norm_title, role.keywords)
         body_hits = _any_term(norm_text, role.keywords)
         if title_hits or body_hits:
             matched_roles.append(role.name)
-            pts = 0
             if title_hits:
-                pts = 30
-            elif len(body_hits) >= 2:
-                pts = 25
+                title_matched_tracks.append(role.track)
             else:
-                pts = 18
-            role_scores.append((pts, role.name, role.track))
+                body_matched_tracks.append(role.track)
 
-    if not role_scores:
-        if not norm_title:
-            clarification_questions.append(
-                "No se ha podido identificar el título del puesto. ¿Qué rol exacto desempeñarías?"
-            )
-        return 6, [], "default"
+    tier1_title_track: str | None = None
+    tier1_title_label: str | None = None
+    tier1_body_hits_count = 0
+    tier1_body_track: str | None = None
+    tier1_body_label: str | None = None
 
-    role_scores.sort(key=lambda item: item[0], reverse=True)
-    best_pts, _, primary_track = role_scores[0]
+    for track, label, terms in _TIER1_ROLE_GROUPS:
+        t_hits = _any_term(norm_title, terms)
+        if t_hits and tier1_title_track is None:
+            tier1_title_track = track
+            tier1_title_label = label
+        b_hits = _any_term(norm_text, terms)
+        if b_hits:
+            tier1_body_hits_count += len(b_hits)
+            if tier1_body_track is None:
+                tier1_body_track = track
+                tier1_body_label = label
 
-    # Small boost for junior/graduate alignment or multi-target overlap (cap 35)
+    has_tier2_signal = bool(_any_term(norm_text, _TIER2_DIFFERENTIATOR_SIGNALS))
+    has_generic_title = bool(_any_term(norm_title, _GENERIC_ANALYST_TITLE_TERMS))
+    has_any_title_role = bool(title_matched_tracks) or has_generic_title
+    has_any_body_role = bool(body_matched_tracks)
     has_junior = bool(_any_term(norm_text, _JUNIOR_SIGNALS))
-    bonus = 0
-    if has_junior:
-        bonus += 5
-    if len(matched_roles) >= 2:
-        bonus += 2
 
-    role_score = min(35, best_pts + bonus)
-    return role_score, matched_roles, primary_track
+    # Tier 1 (35/35): Risk Data / Risk Analytics / Business Risk / GRC / Risk Audit
+    #                 or Enterprise AI / GenAI / AI Solutions / Process Automation in title.
+    if tier1_title_track is not None:
+        if not matched_roles and tier1_title_label:
+            matched_roles.append(tier1_title_label)
+        return ROLE_TIER_1_SCORE, matched_roles, tier1_title_track
+
+    # Tier 2 (28/35): Data / BI / Operations / Graduate Analyst explicitly mentioning
+    #                 AI, LLMs, advanced automation, or banking/risk.
+    if has_any_title_role and has_tier2_signal:
+        primary_track = (
+            title_matched_tracks[0]
+            if title_matched_tracks
+            else (tier1_body_track or "data_bi")
+        )
+        if not matched_roles:
+            matched_roles.append("Data / BI / Operations Analyst (Tier 2)")
+        return ROLE_TIER_2_SCORE, matched_roles, primary_track
+
+    # Body-only strong Tier 1 signals (when title is non-specific, e.g. generic graduate/analyst)
+    if tier1_body_hits_count >= 2 and (has_any_body_role or not norm_title):
+        primary_track = tier1_body_track or (body_matched_tracks[0] if body_matched_tracks else "default")
+        if not matched_roles and tier1_body_label:
+            matched_roles.append(tier1_body_label)
+        return ROLE_TIER_2_SCORE, matched_roles, primary_track
+
+    # Tier 3 (16-18/35): Generic Data / Reporting / BI / Operations Analyst without AI,
+    #                    automation, or risk layer (always strictly below Tier 1 and Tier 2).
+    if has_any_title_role:
+        primary_track = title_matched_tracks[0] if title_matched_tracks else "data_bi"
+        if not matched_roles:
+            matched_roles.append("Data / Reporting Analyst")
+        tier3_score = ROLE_TIER_3_JUNIOR_SCORE if has_junior else ROLE_TIER_3_TITLE_SCORE
+        return tier3_score, matched_roles, primary_track
+
+    if has_any_body_role:
+        primary_track = body_matched_tracks[0]
+        if has_tier2_signal:
+            return ROLE_TIER_2_SCORE, matched_roles, primary_track
+        return ROLE_TIER_3_BODY_SCORE, matched_roles, primary_track
+
+    if not norm_title:
+        clarification_questions.append(
+            "No se ha podido identificar el título del puesto. ¿Qué rol exacto desempeñarías?"
+        )
+    return 6, [], "default"
 
 
 def _score_skills(
@@ -604,8 +813,14 @@ def _score_location(
         if has_spain_meta:
             if (is_full_remote or meta_loc_is_remote) and profile.allow_remote_spain:
                 return 12
-            other_geo_body = find_non_madrid_locations(full_text, include_short_codes=False)
-            if _any_term(full_text, madrid_terms) and not other_geo_body:
+            company_norm = normalize_text(offer.company)
+            body_geo_norm = normalize_text(extract_useful_description(offer.raw_text))
+            other_geo_body = [
+                loc
+                for loc in find_non_madrid_locations(body_geo_norm, include_short_codes=False)
+                if not (company_norm and _contains_term(company_norm, loc))
+            ]
+            if _any_term(body_geo_norm, madrid_terms) and not other_geo_body:
                 if is_hybrid:
                     return 15
                 if is_onsite:
@@ -617,10 +832,17 @@ def _score_location(
                     "Ubicación en Madrid sin modalidad detallada (confirmar política de teletrabajo)."
                 )
                 return 12
-            red_flags.append(
-                f"Ubicación fuera de Madrid ('{offer.location}') sin opción 100% remota explícita en España."
+            if other_geo_body:
+                red_flags.append(
+                    f"Ubicación fuera de Madrid ('{offer.location}' / {other_geo_body[0].title()}) "
+                    "sin opción 100% remota explícita en España."
+                )
+                return 0
+            clarification_questions.append(
+                f"Ubicación genérica ('{offer.location}') sin indicar Madrid ni confirmar modalidad 100% remota en España. "
+                "¿El puesto está en Madrid o permite teletrabajo 100% desde España?"
             )
-            return 0
+            return 7
 
         red_flags.append(
             f"Ubicación fuera de Madrid ('{offer.location}'): solo se aceptan puestos en Madrid "
@@ -629,9 +851,15 @@ def _score_location(
         return 0
 
     # Fallback when no explicit `location` metadata exists (e.g. raw unstructured text)
-    in_madrid_body = bool(_any_term(full_text, madrid_terms))
-    other_geo_body = find_non_madrid_locations(full_text, include_short_codes=False)
-    has_spain_body = bool(_any_term(full_text, SPAIN_REMOTE_GEO_TERMS))
+    company_norm = normalize_text(offer.company)
+    body_geo_norm = normalize_text(extract_useful_description(offer.raw_text))
+    in_madrid_body = bool(_any_term(body_geo_norm, madrid_terms))
+    other_geo_body = [
+        loc
+        for loc in find_non_madrid_locations(body_geo_norm, include_short_codes=False)
+        if not (company_norm and _contains_term(company_norm, loc))
+    ]
+    has_spain_body = bool(_any_term(body_geo_norm, SPAIN_REMOTE_GEO_TERMS))
 
     if in_madrid_body and not other_geo_body:
         if is_hybrid:

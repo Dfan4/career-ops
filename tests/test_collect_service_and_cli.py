@@ -13,7 +13,11 @@ from career_ops.cli import main as cli_main
 from career_ops.collectors.base import BaseCollector
 from career_ops.models import (
     COMPANY_PREFERRED_END_CLIENT,
+    QUEUE_STATUS_PRESENTED,
+    QUEUE_STATUS_QUEUED,
+    QUEUE_STATUS_SKIPPED,
     REC_DISCARD,
+    STATUS_DISCARDED,
     CollectedOffer,
     CollectorBatchResult,
     CollectorError,
@@ -22,7 +26,14 @@ from career_ops.models import (
 )
 from career_ops.parser import parse_offer
 from career_ops.scorer import score_offer
-from career_ops.service import collect_offers, evaluate_offer_text, load_seen_offers
+from career_ops.service import (
+    collect_offers,
+    evaluate_offer_text,
+    get_candidate_queue,
+    load_candidates_queue,
+    load_seen_offers,
+    skip_offer,
+)
 from career_ops.tracker import load_tracker_rows
 
 
@@ -583,3 +594,194 @@ def test_top_k_blocks_foreign_locations_senior_titles_and_429_incomplete_descrip
             "descripción incompleta / bloqueada en descarga" in q.lower()
             for q in by_url[blocked_url].clarification_questions
         )
+
+
+def test_candidates_queue_and_skip_promotion_flow_until_exhausted(
+    isolated_workspace: Path,
+    capsys,
+) -> None:
+    fixed_now = datetime(2026, 12, 18, 15, 30, tzinfo=timezone.utc)
+
+    # 5 valid candidates >= 70 with deterministic distinct scores (Tier 1 / Tier 2 / Tier 3)
+    # + 1 discarded consultancy + 1 low-scoring offer (<70)
+    offers = [
+        # #1 (~100): Tier 1 + preferred company (bonus 8) + full stack
+        CollectedOffer(
+            title="Risk Data Analyst",
+            company="Santander",
+            location="Madrid",
+            modality="Híbrido",
+            url="https://example.invalid/jobs/cand-1",
+            source="jobspy:indeed",
+            description=(
+                "Buscamos Risk Data Analyst junior (0-2 años) en Madrid modalidad híbrida. "
+                "Requisitos: SQL, Python, Power BI, Excel avanzado, ETL, gestión de riesgos, KPIs. "
+                "Idiomas: español e inglés C1."
+            ),
+        ),
+        # #2 (~96): Tier 1 + end client (bonus 0) + full stack (35+35+15+15=100, or presencial -> 96)
+        CollectedOffer(
+            title="Enterprise AI Analyst",
+            company="Iberia Retail",
+            location="Madrid",
+            modality="Presencial",
+            url="https://example.invalid/jobs/cand-2",
+            source="jobspy:indeed",
+            description=(
+                "Buscamos Enterprise AI Analyst junior (0-2 años) en Madrid 100% presencial. "
+                "Requisitos: SQL, Python, Power BI, Excel avanzado, ETL, automatización, GenAI y KPIs. "
+                "Idiomas: español e inglés C1."
+            ),
+        ),
+        # #3 (~93): Tier 2 (28) + end client (bonus 0) + full stack (28+35+15+15=93)
+        CollectedOffer(
+            title="Data Analyst",
+            company="Farma Norte",
+            location="Madrid",
+            modality="Híbrido",
+            url="https://example.invalid/jobs/cand-3",
+            source="jobspy:indeed",
+            description=(
+                "Buscamos Data Analyst junior (0-2 años) en Madrid modalidad híbrida para proyectos de IA y LLMs. "
+                "Requisitos: SQL, Python, Power BI, Excel avanzado, ETL y reporting de KPIs. "
+                "Idiomas: español e inglés C1."
+            ),
+        ),
+        # #4 (~88): Tier 2 (28) + end client (bonus 0) + 2-3 años (exp 10) -> 28+35+15+10=88
+        CollectedOffer(
+            title="Operations Analyst",
+            company="Energia Sol",
+            location="Madrid",
+            modality="Híbrido",
+            url="https://example.invalid/jobs/cand-4",
+            source="jobspy:indeed",
+            description=(
+                "Buscamos Operations Analyst en Madrid modalidad híbrida con 2-3 años de experiencia "
+                "en automatización avanzada y control de riesgos. "
+                "Requisitos: SQL, Python, Power BI, Excel avanzado, ETL y reporting de KPIs."
+            ),
+        ),
+        # #5 (~83): Tier 3 (18) + end client (bonus 0) + full stack -> 18+35+15+15=83
+        CollectedOffer(
+            title="Junior Data Analyst",
+            company="Logistica Centro",
+            location="Madrid",
+            modality="Híbrido",
+            url="https://example.invalid/jobs/cand-5",
+            source="jobspy:indeed",
+            description=(
+                "Buscamos Junior Data Analyst (0-2 años) en Madrid modalidad híbrida. "
+                "Requisitos: SQL, Python, Power BI, Excel avanzado, ETL y reporting de KPIs. "
+                "Idiomas: español e inglés B2."
+            ),
+        ),
+        # Excluded from queue: blocked consultancy -> DESCARTAR
+        _high_score_offer(
+            title="Risk Data Analyst",
+            company="KPMG",
+            url="https://example.invalid/jobs/cand-blocked",
+        ),
+        # Excluded from queue: below min_score
+        CollectedOffer(
+            title="Office Assistant",
+            company="Taller Local",
+            location="Madrid",
+            modality="Presencial",
+            url="https://example.invalid/jobs/cand-low",
+            source="jobspy:indeed",
+            description=(
+                "Posición administrativa general en oficina de Madrid con gestión documental "
+                "y atención telefónica básica para soporte diario del equipo local."
+            ),
+        ),
+    ]
+
+    report = collect_offers(
+        source="all",
+        base_dir=isolated_workspace,
+        collectors=[_StubCollector("jobspy", offers)],
+        dry_run=False,
+        evaluate=True,
+        top_k=3,
+        min_score=70,
+        now=fixed_now,
+    )
+
+    assert len(report.top_k_results) == 3
+    assert report.queued_count == 2
+
+    queue_path = isolated_workspace / "data" / "tracker" / "candidates_queue.jsonl"
+    assert queue_path.is_file()
+    queue_records = load_candidates_queue(queue_path)
+    assert len(queue_records) == 5
+    # Ordered by descending score: first 3 presented, last 2 queued
+    assert [r.score for r in queue_records] == sorted(
+        [r.score for r in queue_records], reverse=True
+    )
+    assert [r.status for r in queue_records[:3]] == [QUEUE_STATUS_PRESENTED] * 3
+    assert [r.status for r in queue_records[3:]] == [QUEUE_STATUS_QUEUED] * 2
+
+    id_1, id_2, id_3, id_4, id_5 = [r.offer_id for r in queue_records]
+    assert [r.offer.offer_id for r in report.top_k_results] == [id_1, id_2, id_3]
+
+    # Only the 3 presented offers are materialized initially
+    assert len(list((isolated_workspace / "data" / "archive").glob("*.md"))) == 3
+    assert len(list((isolated_workspace / "outputs" / "cv").glob("*.html"))) == 3
+    assert len(list((isolated_workspace / "outputs" / "drafts").glob("*.md"))) == 3
+    assert len(load_tracker_rows(isolated_workspace / "data" / "tracker" / "applications.csv")) == 3
+
+    # CLI `queue` lists the 2 pending candidates (#4 and #5)
+    assert cli_main(["queue", "--base-dir", str(isolated_workspace)]) == 0
+    queue_out = capsys.readouterr().out
+    assert "2 pendientes (queued)" in queue_out
+    assert id_4 in queue_out
+    assert id_5 in queue_out
+    assert id_1 not in queue_out
+
+    # 1st skip: skip #2 via CLI -> marks #2 skipped/descartada & auto-promotes #4
+    assert cli_main(["skip", id_2, "--base-dir", str(isolated_workspace)]) == 0
+    skip1_out = capsys.readouterr().out
+    assert id_2 in skip1_out
+    assert id_4 in skip1_out
+    assert "Restantes cola : 1" in skip1_out
+
+    q_after_1 = {r.offer_id: r for r in load_candidates_queue(queue_path)}
+    assert q_after_1[id_2].status == QUEUE_STATUS_SKIPPED
+    assert q_after_1[id_4].status == QUEUE_STATUS_PRESENTED
+    assert q_after_1[id_5].status == QUEUE_STATUS_QUEUED
+
+    rows_after_1 = {
+        row["offer_id"]: row
+        for row in load_tracker_rows(isolated_workspace / "data" / "tracker" / "applications.csv")
+    }
+    assert rows_after_1[id_2]["estado"] == STATUS_DISCARDED
+    assert id_4 in rows_after_1
+    assert Path(rows_after_1[id_4]["cv_html_path"]).is_file()
+    assert (isolated_workspace / "data" / "archive" / f"{id_4}.md").is_file()
+    assert (isolated_workspace / "outputs" / "drafts" / f"{id_4}.md").is_file()
+    assert id_5 not in rows_after_1
+
+    # 2nd skip: skip #1 -> promotes #5 (last queued candidate)
+    skip_res_2 = skip_offer(id_1, base_dir=isolated_workspace, now=fixed_now)
+    assert skip_res_2.promoted is not None
+    assert skip_res_2.promoted.offer.offer_id == id_5
+    assert skip_res_2.remaining_queued == 0
+    assert get_candidate_queue(base_dir=isolated_workspace) == []
+
+    # 3rd skip: skip #3 -> queue exhausted, clearly reports no candidates remain above threshold
+    assert cli_main(["skip", id_3, "--base-dir", str(isolated_workspace)]) == 0
+    skip3_out = capsys.readouterr().out
+    assert id_3 in skip3_out
+    assert "no quedan mas ofertas candidatas en cola por encima del umbral" in skip3_out.lower()
+
+    rows_final = {
+        row["offer_id"]: row
+        for row in load_tracker_rows(isolated_workspace / "data" / "tracker" / "applications.csv")
+    }
+    assert rows_final[id_3]["estado"] == STATUS_DISCARDED
+    assert len(rows_final) == 5
+
+    # Verify .gitignore ignores data/tracker/candidates_queue.jsonl
+    repo_root = Path(__file__).resolve().parent.parent
+    gitignore_text = (repo_root / ".gitignore").read_text(encoding="utf-8")
+    assert "data/tracker/*" in gitignore_text

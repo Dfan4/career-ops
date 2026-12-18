@@ -45,6 +45,16 @@ def test_example_collectors_config_loads_expected_defaults(isolated_workspace: P
     assert cfg.jobspy.linkedin_results_wanted == 5
     assert cfg.jobspy.linkedin_pause_seconds == 6.0
     assert len(cfg.jobspy_queries) == 6
+    assert all(q.location == "Madrid" for q in cfg.jobspy_queries)
+    query_terms = " ".join(q.search_term.lower() for q in cfg.jobspy_queries)
+    assert "risk" in query_terms
+    assert "grc" in query_terms
+    assert "ai" in query_terms
+    assert "automation" in query_terms
+    assert all(
+        q.search_term.lower() != "junior data analyst power bi sql"
+        for q in cfg.jobspy_queries
+    )
     tokens = {(b.provider, b.board_token) for b in cfg.ats_boards}
     assert tokens == {
         ("greenhouse", "stripe"),
@@ -55,6 +65,7 @@ def test_example_collectors_config_loads_expected_defaults(isolated_workspace: P
     assert ("lever", "cabify") not in tokens
     assert "data" in cfg.ats_title_keywords
     assert "risk" in cfg.ats_title_keywords
+    assert "grc" in cfg.ats_title_keywords
 
 
 def test_collected_offer_markdown_round_trips_through_parser() -> None:

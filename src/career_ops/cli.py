@@ -8,13 +8,23 @@ import json
 from pathlib import Path
 import sys
 
-from career_ops.models import CollectionReport, EvaluationResult
+from career_ops.models import (
+    QUEUE_STATUS_PRESENTED,
+    QUEUE_STATUS_QUEUED,
+    QUEUE_STATUS_SKIPPED,
+    CandidateQueueRecord,
+    CollectionReport,
+    EvaluationResult,
+    SkipResult,
+)
 from career_ops.service import (
     collect_offers,
     evaluate_inbox,
     evaluate_offer_file,
+    get_candidate_queue,
     get_market_report,
     get_status,
+    skip_offer,
     update_application,
 )
 
@@ -66,6 +76,7 @@ def _format_collection_report(report: CollectionReport) -> str:
     ]
     if report.evaluated and not report.dry_run:
         lines.append(f"Vistas (jsonl) : {report.seen_recorded_count}")
+        lines.append(f"En cola (jsonl): {report.queued_count}")
     if not report.dry_run:
         lines.append(f"Guardadas inbox: {len(report.saved_paths)}")
 
@@ -107,6 +118,69 @@ def _format_collection_report(report: CollectionReport) -> str:
                 f"[{offer.source}] ({offer.location or 'Sin ubicacion'})"
             )
 
+    return "\n".join(lines)
+
+
+def _format_skip_result(result: SkipResult) -> str:
+    lines = [
+        f"Oferta descartada: {result.skipped_offer_id}",
+        (
+            f"Actualizado      : cola={'si' if result.skipped_in_queue else 'no'} | "
+            f"tracker={'si' if result.skipped_in_tracker else 'no'}"
+        ),
+    ]
+    if result.promoted is None:
+        lines.append("Promocion        : No quedan mas ofertas candidatas en cola por encima del umbral.")
+    else:
+        p = result.promoted
+        lines.append("")
+        lines.append(
+            f"Promocionada     : [{p.score}/100 | {p.recommendation}] "
+            f"{p.offer.title or 'Sin titulo'} @ {p.offer.company or 'Empresa desconocida'} "
+            f"({p.offer.location or 'Sin ubicacion'})"
+        )
+        lines.append(f"  Offer ID       : {p.offer.offer_id}")
+        if p.offer.url:
+            lines.append(f"  URL            : {p.offer.url}")
+        lines.append(f"  Archivo        : {p.archive_path}")
+        lines.append(f"  Ficha          : {p.draft_path}")
+        lines.append(f"  CV HTML        : {p.cv_html_path or 'No generado'}")
+        lines.append(f"  Restantes cola : {result.remaining_queued}")
+    return "\n".join(lines)
+
+
+def _format_queue(
+    all_records: list[CandidateQueueRecord],
+    *,
+    show_all: bool = False,
+) -> str:
+    queued = [r for r in all_records if r.status == QUEUE_STATUS_QUEUED]
+    presented = [r for r in all_records if r.status == QUEUE_STATUS_PRESENTED]
+    skipped = [r for r in all_records if r.status == QUEUE_STATUS_SKIPPED]
+
+    lines = [
+        "=== Cola de reemplazo de candidatas ===",
+        (
+            f"Resumen        : {len(queued)} pendientes (queued) | "
+            f"{len(presented)} presentadas | {len(skipped)} descartadas (skipped)"
+        ),
+    ]
+    display = all_records if show_all else queued
+    if not display:
+        lines.append("  (No quedan ofertas pendientes en cola por encima del umbral.)")
+        return "\n".join(lines)
+
+    lines.append("")
+    for idx, rec in enumerate(display, start=1):
+        status_tag = f" | {rec.status}" if show_all else ""
+        lines.append(
+            f"  #{idx} [{rec.score}/100 | {rec.recommendation}{status_tag}] "
+            f"{rec.title or 'Sin titulo'} @ {rec.company or 'Empresa desconocida'} "
+            f"({rec.location or 'Sin ubicacion'})"
+        )
+        lines.append(f"     Offer ID : {rec.offer_id}")
+        if rec.url:
+            lines.append(f"     URL      : {rec.url}")
     return "\n".join(lines)
 
 
@@ -233,6 +307,41 @@ def _build_parser() -> argparse.ArgumentParser:
         dest="output_json",
         action="store_true",
         help="Imprime el reporte de ingesta en formato JSON.",
+    )
+
+    # skip
+    p_skip = sub.add_parser(
+        "skip",
+        help="Marca una oferta como rechazada (skipped/descartada) y promociona la siguiente candidata en cola.",
+    )
+    p_skip.add_argument("offer_id", help="Identificador determinista de la oferta a descartar.")
+    p_skip.add_argument("--base-dir", type=Path, default=None, help="Directorio raiz del workspace.")
+    p_skip.add_argument("--profile", type=Path, default=None, help="Ruta a profile.json.")
+    p_skip.add_argument("--master-cv", type=Path, default=None, help="Ruta a master_cv.json.")
+    p_skip.add_argument(
+        "--json",
+        dest="output_json",
+        action="store_true",
+        help="Imprime el resultado estructurado en formato JSON.",
+    )
+
+    # queue
+    p_queue = sub.add_parser(
+        "queue",
+        help="Muestra las ofertas candidatas pendientes en data/tracker/candidates_queue.jsonl.",
+    )
+    p_queue.add_argument("--base-dir", type=Path, default=None, help="Directorio raiz del workspace.")
+    p_queue.add_argument(
+        "--all",
+        dest="show_all",
+        action="store_true",
+        help="Muestra todas las entradas de la cola (incluyendo presented y skipped).",
+    )
+    p_queue.add_argument(
+        "--json",
+        dest="output_json",
+        action="store_true",
+        help="Imprime la cola en formato JSON.",
     )
 
     return parser
@@ -365,6 +474,38 @@ def main(argv: list[str] | None = None) -> int:
                 print(json.dumps(report.to_dict(), ensure_ascii=False, indent=2))
             else:
                 print(_format_collection_report(report))
+            return 0
+
+        if args.command == "skip":
+            skip_res = skip_offer(
+                args.offer_id,
+                base_dir=args.base_dir,
+                profile_path=args.profile,
+                master_cv_path=args.master_cv,
+            )
+            if args.output_json:
+                print(json.dumps(skip_res.to_dict(), ensure_ascii=False, indent=2))
+            else:
+                print(_format_skip_result(skip_res))
+            return 0
+
+        if args.command == "queue":
+            all_records = get_candidate_queue(
+                base_dir=args.base_dir,
+                include_all=True,
+            )
+            if args.output_json:
+                payload = [
+                    {k: v for k, v in r.to_dict().items() if k != "raw_markdown"}
+                    for r in (
+                        all_records
+                        if args.show_all
+                        else [r for r in all_records if r.status == QUEUE_STATUS_QUEUED]
+                    )
+                ]
+                print(json.dumps(payload, ensure_ascii=False, indent=2))
+            else:
+                print(_format_queue(all_records, show_all=args.show_all))
             return 0
 
     except (FileNotFoundError, KeyError, ValueError) as exc:
