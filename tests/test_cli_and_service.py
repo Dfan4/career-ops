@@ -55,7 +55,9 @@ company: Roche
 location: Madrid
 modality: Híbrido
 ---
-0-2 años en Madrid híbrido. SQL, Python, Power BI, Excel y ETL.
+Buscamos Junior Data & BI Analyst en Madrid modalidad híbrida con 0-2 años de experiencia.
+Requisitos técnicos: SQL, Python, Power BI, Excel avanzado y procesos ETL para reporting corporativo.
+Idiomas: español e inglés B2.
 """,
         encoding="utf-8",
     )

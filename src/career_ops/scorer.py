@@ -4,6 +4,11 @@ from __future__ import annotations
 
 import re
 
+from career_ops.collectors.base import (
+    MADRID_LOCATION_TERMS,
+    SPAIN_REMOTE_GEO_TERMS,
+    find_non_madrid_locations,
+)
 from career_ops.models import (
     COMPANY_BLOCKED_CONSULTING,
     COMPANY_END_CLIENT,
@@ -96,53 +101,6 @@ _RISK_AUDIT_PROTECTION_PATTERNS: tuple[str, ...] = (
     "risk & compliance",
 )
 
-_NON_MADRID_LOCATIONS: tuple[str, ...] = (
-    "barcelona",
-    "valencia",
-    "sevilla",
-    "bilbao",
-    "malaga",
-    "zaragoza",
-    "alicante",
-    "murcia",
-    "palma de mallorca",
-    "mallorca",
-    "a coruna",
-    "coruna",
-    "vigo",
-    "valladolid",
-    "granada",
-    "oviedo",
-    "gijon",
-    "pamplona",
-    "santander",
-    "san sebastian",
-    "donostia",
-    "tarragona",
-    "girona",
-    "cordoba",
-    "cadiz",
-    "tenerife",
-    "las palmas",
-    "londres",
-    "london",
-    "berlin",
-    "paris",
-    "amsterdam",
-    "dublin",
-    "zurich",
-    "lisboa",
-    "lisbon",
-    "porto",
-    "oport",
-    "milan",
-    "munich",
-    "bruselas",
-    "brussels",
-    "frankfurt",
-    "new york",
-)
-
 _REMOTE_PATTERNS: tuple[str, ...] = (
     "100% remoto",
     "full remote",
@@ -157,12 +115,64 @@ _REMOTE_PATTERNS: tuple[str, ...] = (
 _FOREIGN_REMOTE_RESTRICTION_PATTERNS: tuple[str, ...] = (
     "remote us",
     "us remote",
+    "remote usa",
+    "usa remote",
     "remote uk",
     "uk remote",
     "remote germany",
+    "germany remote",
+    "remote berlin",
+    "berlin remote",
+    "remote amsterdam",
+    "amsterdam remote",
+    "remote netherlands",
     "remote france",
+    "remote brazil",
+    "remote sao paulo",
+    "remote london",
+    "remote ireland",
+    "remote poland",
     "solo residentes en alemania",
     "us citizens only",
+    "based in germany",
+    "based in the netherlands",
+    "based in brazil",
+)
+
+MIN_USEFUL_DESCRIPTION_CHARS: int = 150
+INCOMPLETE_DESCRIPTION_SCORE_CAP: int = 55
+INCOMPLETE_DESCRIPTION_QUESTION_PREFIX: str = "Descripción incompleta / bloqueada en descarga"
+_EMPTY_DESCRIPTION_PLACEHOLDER_NORM: str = normalize_text(
+    "(Descripción no disponible en la fuente de origen.)"
+)
+_FRONTMATTER_BLOCK_RE = re.compile(r"\A---\s*\r?\n.*?\r?\n---\s*(?:\r?\n|\Z)", re.DOTALL)
+_INLINE_META_LINE_RE = re.compile(
+    r"^\s*(?:[-*]\s*)?(?:\*\*)?([A-Za-zÁÉÍÓÚÜÑáéíóúüñ_ ]{2,24})(?:\*\*)?\s*:\s*(.+?)\s*$"
+)
+_INLINE_META_HEADER_KEYS: frozenset[str] = frozenset(
+    {
+        "title",
+        "titulo",
+        "puesto",
+        "rol",
+        "role",
+        "company",
+        "empresa",
+        "compania",
+        "location",
+        "ubicacion",
+        "ciudad",
+        "localizacion",
+        "modality",
+        "modalidad",
+        "work_mode",
+        "url",
+        "enlace",
+        "link",
+        "source",
+        "fuente",
+        "published_at",
+    }
 )
 
 _HYBRID_PATTERNS: tuple[str, ...] = (
@@ -202,15 +212,15 @@ _JUNIOR_SIGNALS: tuple[str, ...] = (
 
 _SENIOR_TITLE_SIGNALS: tuple[str, ...] = (
     "senior",
-    "sr.",
-    "sr ",
+    "sr",
     "lead",
+    "staff",
     "principal",
-    "staff ",
     "head of",
     "director",
-    "vp ",
+    "vp",
     "vice president",
+    "manager",
     "architect",
 )
 
@@ -476,6 +486,39 @@ def _score_skills(
     return skills_score, matched_skills, missing_skills, missing_core_skills
 
 
+def extract_useful_description(raw_text: str) -> str:
+    """Extract useful description body excluding YAML frontmatter, top heading, metadata lines, and empty placeholder."""
+    body = _FRONTMATTER_BLOCK_RE.sub("", raw_text or "")
+    useful_lines: list[str] = []
+    skipped_top_heading = False
+
+    for line in body.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if not skipped_top_heading and stripped.startswith("# ") and not stripped.startswith("##"):
+            skipped_top_heading = True
+            continue
+        inline_match = _INLINE_META_LINE_RE.match(line)
+        if inline_match:
+            key_norm = normalize_text(inline_match.group(1))
+            if key_norm in _INLINE_META_HEADER_KEYS:
+                continue
+        if normalize_text(stripped) == _EMPTY_DESCRIPTION_PLACEHOLDER_NORM:
+            continue
+        useful_lines.append(stripped)
+
+    return re.sub(r"\s+", " ", " ".join(useful_lines)).strip()
+
+
+def is_incomplete_description_result(result: EvaluationResult) -> bool:
+    """Return True if the offer was flagged for an incomplete or download-blocked description."""
+    return any(
+        q.startswith(INCOMPLETE_DESCRIPTION_QUESTION_PREFIX)
+        for q in result.clarification_questions
+    )
+
+
 def _score_location(
     offer: OfferData,
     profile: CandidateProfile,
@@ -483,6 +526,7 @@ def _score_location(
     warnings: list[str],
     clarification_questions: list[str],
 ) -> int:
+    meta_loc_norm = normalize_text(offer.location)
     loc_text = normalize_text(f"{offer.location} {offer.modality}")
     full_text = offer.normalized_text
 
@@ -493,18 +537,11 @@ def _score_location(
         )
         return 0
 
-    in_madrid_meta = bool(_any_term(loc_text, profile.target_cities))
-    other_cities_meta = _any_term(loc_text, _NON_MADRID_LOCATIONS)
-    in_madrid_body = bool(_any_term(full_text, profile.target_cities))
-    other_cities_body = _any_term(full_text, _NON_MADRID_LOCATIONS)
+    madrid_terms = tuple(dict.fromkeys((*profile.target_cities, *MADRID_LOCATION_TERMS)))
 
-    # Explicit metadata location takes priority when it clearly names another city
-    if other_cities_meta and not in_madrid_meta:
-        in_madrid = False
-        non_madrid_city = other_cities_meta[0]
-    else:
-        in_madrid = in_madrid_meta or in_madrid_body
-        non_madrid_city = other_cities_body[0] if (other_cities_body and not in_madrid) else ""
+    in_madrid_meta = bool(_any_term(meta_loc_norm, madrid_terms))
+    other_geo_meta = find_non_madrid_locations(meta_loc_norm, include_short_codes=True)
+    has_spain_meta = bool(_any_term(meta_loc_norm, SPAIN_REMOTE_GEO_TERMS))
 
     is_hybrid = bool(_any_term(loc_text, _HYBRID_PATTERNS)) or bool(
         _any_term(full_text, _HYBRID_PATTERNS)
@@ -518,11 +555,85 @@ def _score_location(
 
     # Full remote vs hybrid distinction when both "remoto" and "hibrido" appear (e.g. "2 días oficina / 3 remoto")
     is_full_remote = (
-        bool(_any_term(full_text, ("100% remoto", "full remote", "fully remote", "teletrabajo 100%", "teletrabajo total")))
+        bool(
+            _any_term(
+                full_text,
+                (
+                    "100% remoto",
+                    "full remote",
+                    "fully remote",
+                    "teletrabajo 100%",
+                    "teletrabajo total",
+                ),
+            )
+        )
         or (is_remote and not is_hybrid and not is_onsite)
     )
+    meta_loc_is_remote = (
+        bool(_any_term(loc_text, _REMOTE_PATTERNS))
+        and not bool(_any_term(loc_text, _HYBRID_PATTERNS))
+        and not bool(_any_term(loc_text, _ONSITE_PATTERNS))
+    )
 
-    if in_madrid:
+    # Strict allowlist when explicit `location` metadata is present:
+    # ONLY Madrid / Comunidad de Madrid (including municipalities) OR explicit remote valid in Spain/EMEA-Spain.
+    if meta_loc_norm:
+        if in_madrid_meta:
+            if is_hybrid:
+                return 15
+            if is_full_remote:
+                return 13
+            if is_onsite:
+                warnings.append(
+                    "Modalidad 100% presencial en Madrid (preferencia del perfil: híbrido)."
+                )
+                return 11
+            warnings.append(
+                "Ubicación en Madrid sin modalidad detallada (confirmar política de teletrabajo)."
+            )
+            return 12
+
+        # Never accept remote/hybrid tied to another city or foreign country (Berlin, Amsterdam, São Paulo, etc.)
+        if other_geo_meta:
+            red_flags.append(
+                f"Ubicación fuera de Madrid ({other_geo_meta[0].title()}): "
+                "no compatible con residencia en Madrid ni remoto exclusivo en España."
+            )
+            return 0
+
+        if has_spain_meta:
+            if (is_full_remote or meta_loc_is_remote) and profile.allow_remote_spain:
+                return 12
+            other_geo_body = find_non_madrid_locations(full_text, include_short_codes=False)
+            if _any_term(full_text, madrid_terms) and not other_geo_body:
+                if is_hybrid:
+                    return 15
+                if is_onsite:
+                    warnings.append(
+                        "Modalidad 100% presencial en Madrid (preferencia del perfil: híbrido)."
+                    )
+                    return 11
+                warnings.append(
+                    "Ubicación en Madrid sin modalidad detallada (confirmar política de teletrabajo)."
+                )
+                return 12
+            red_flags.append(
+                f"Ubicación fuera de Madrid ('{offer.location}') sin opción 100% remota explícita en España."
+            )
+            return 0
+
+        red_flags.append(
+            f"Ubicación fuera de Madrid ('{offer.location}'): solo se aceptan puestos en Madrid "
+            "o remoto explícito en España / EMEA-Spain."
+        )
+        return 0
+
+    # Fallback when no explicit `location` metadata exists (e.g. raw unstructured text)
+    in_madrid_body = bool(_any_term(full_text, madrid_terms))
+    other_geo_body = find_non_madrid_locations(full_text, include_short_codes=False)
+    has_spain_body = bool(_any_term(full_text, SPAIN_REMOTE_GEO_TERMS))
+
+    if in_madrid_body and not other_geo_body:
         if is_hybrid:
             return 15
         if is_full_remote:
@@ -533,14 +644,15 @@ def _score_location(
         warnings.append("Ubicación en Madrid sin modalidad detallada (confirmar política de teletrabajo).")
         return 12
 
-    if is_full_remote and profile.allow_remote_spain:
-        return 12
-
-    if non_madrid_city:
+    if other_geo_body and not in_madrid_body:
         red_flags.append(
-            f"Ubicación fuera de Madrid ({non_madrid_city.title()}) sin opción 100% remota."
+            f"Ubicación fuera de Madrid ({other_geo_body[0].title()}): "
+            "no compatible con residencia en Madrid ni remoto exclusivo en España."
         )
         return 0
+
+    if is_full_remote and has_spain_body and profile.allow_remote_spain:
+        return 12
 
     clarification_questions.append(
         "No se especifica ubicación ni modalidad de trabajo. ¿El puesto está en Madrid o permite 100% remoto desde España?"
@@ -570,6 +682,21 @@ def _score_experience(
             val = int(m.group(1))
             if 0 <= val <= 20:
                 mins.append(val)
+
+    # Unconditional title seniority check (word-boundary matched, so 'manager' does NOT match 'management'):
+    # Must fire even if the description mentions 1-2 years for a specific tool or sub-skill.
+    senior_title_hits = _any_term(norm_title, _SENIOR_TITLE_SIGNALS)
+    if senior_title_hits:
+        detected_years: float | None = None
+        if ranges:
+            detected_years = float(max(r[1] for r in ranges))
+        elif mins:
+            detected_years = float(max(mins))
+        red_flags.append(
+            f"Nivel de seniority incompatible en el título ('{offer.title}', señal '{senior_title_hits[0]}'); "
+            f"el perfil es junior (0-{profile.viable_max_years} años)."
+        )
+        return 0, detected_years
 
     # Evaluate ranges first if present
     if ranges:
@@ -613,13 +740,7 @@ def _score_experience(
         )
         return 10, float(req_years)
 
-    # No explicit years found: inspect title/text seniority cues
-    if _any_term(norm_title, _SENIOR_TITLE_SIGNALS):
-        red_flags.append(
-            f"Nivel de seniority incompatible en el título ('{offer.title}'); el perfil es junior (0-{profile.viable_max_years} años)."
-        )
-        return 0, None
-
+    # No explicit years found: inspect junior signals
     if _any_term(norm_text, _JUNIOR_SIGNALS):
         return 15, 0.0
 
@@ -788,6 +909,15 @@ def score_offer(offer: OfferData, profile: CandidateProfile) -> EvaluationResult
         offer, profile, red_flags, clarification_questions
     )
 
+    useful_description = extract_useful_description(offer.raw_text)
+    incomplete_description = len(useful_description) < MIN_USEFUL_DESCRIPTION_CHARS
+    if incomplete_description:
+        clarification_questions.append(
+            f"{INCOMPLETE_DESCRIPTION_QUESTION_PREFIX} "
+            f"({len(useful_description)} caracteres útiles; mínimo {MIN_USEFUL_DESCRIPTION_CHARS}). "
+            "Revisa el enlace original antes de decidir."
+        )
+
     raw_total = (
         role_score
         + skills_score
@@ -796,6 +926,8 @@ def score_offer(offer: OfferData, profile: CandidateProfile) -> EvaluationResult
         + company_bonus
     )
     final_score = max(0, min(100, raw_total))
+    if incomplete_description:
+        final_score = min(final_score, INCOMPLETE_DESCRIPTION_SCORE_CAP)
 
     breakdown = ScoreBreakdown(
         role_score=role_score,

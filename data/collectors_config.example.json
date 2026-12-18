@@ -1,0 +1,108 @@
+{
+  "ignore_companies": [
+    "bbva"
+  ],
+  "daily_top_k": 3,
+  "min_score": 70,
+  "location_keywords": [
+    "madrid",
+    "comunidad de madrid",
+    "pozuelo",
+    "boadilla",
+    "alcobendas",
+    "las rozas",
+    "tres cantos",
+    "getafe",
+    "spain",
+    "espana",
+    "emea-spain",
+    "remote",
+    "remoto"
+  ],
+  "ats_title_keywords": [
+    "data",
+    "analyst",
+    "analytics",
+    "bi",
+    "business intelligence",
+    "risk",
+    "audit",
+    "auditoria",
+    "control",
+    "operations",
+    "automation",
+    "automatizacion",
+    "reporting",
+    "graduate",
+    "ai",
+    "genai",
+    "consultant",
+    "consultor",
+    "riesgo",
+    "riesgos",
+    "datos",
+    "analista"
+  ],
+  "jobspy": {
+    "sites": [
+      "indeed",
+      "linkedin"
+    ],
+    "country_indeed": "Spain",
+    "hours_old": 72,
+    "results_wanted": 15,
+    "pause_seconds": 2.0,
+    "linkedin_fetch_description": true,
+    "linkedin_results_wanted": 5,
+    "linkedin_pause_seconds": 6.0
+  },
+  "jobspy_queries": [
+    {
+      "name": "data_bi",
+      "search_term": "Junior Data Analyst Power BI SQL",
+      "location": "Madrid"
+    },
+    {
+      "name": "risk_analytics",
+      "search_term": "Risk Analytics Analyst Junior",
+      "location": "Madrid"
+    },
+    {
+      "name": "business_risk_audit",
+      "search_term": "Business Risk Audit Analyst",
+      "location": "Madrid"
+    },
+    {
+      "name": "operations_automation",
+      "search_term": "Operations Automation Analyst",
+      "location": "Madrid"
+    },
+    {
+      "name": "graduate_data_risk",
+      "search_term": "Graduate Program Data Risk Analytics",
+      "location": "Madrid"
+    },
+    {
+      "name": "ai_analytics_consulting",
+      "search_term": "Junior Data AI Analytics Consultant",
+      "location": "Madrid"
+    }
+  ],
+  "ats_boards": [
+    {
+      "company": "Stripe",
+      "provider": "greenhouse",
+      "board_token": "stripe"
+    },
+    {
+      "company": "Adyen",
+      "provider": "greenhouse",
+      "board_token": "adyen"
+    },
+    {
+      "company": "N26",
+      "provider": "greenhouse",
+      "board_token": "n26"
+    }
+  ]
+}

@@ -273,3 +273,287 @@ class BuiltCV:
     total_chars: int
     html_content: str
     html_path: Path | None = None
+
+
+def _clean_frontmatter_value(value: str) -> str:
+    return " ".join(str(value or "").replace("\r", " ").replace("\n", " ").split()).strip()
+
+
+@dataclass(frozen=True)
+class JobSpyQuerySpec:
+    name: str
+    search_term: str
+    location: str = "Madrid"
+    hours_old: int | None = None
+    results_wanted: int | None = None
+
+
+@dataclass(frozen=True)
+class JobSpySettings:
+    sites: tuple[str, ...] = ("indeed", "linkedin")
+    country_indeed: str = "Spain"
+    hours_old: int = 72
+    results_wanted: int = 15
+    pause_seconds: float = 2.0
+    linkedin_fetch_description: bool = True
+    linkedin_results_wanted: int | None = None
+    linkedin_pause_seconds: float | None = None
+
+
+@dataclass(frozen=True)
+class ATSBoardSpec:
+    company: str
+    provider: str  # "greenhouse" | "lever"
+    board_token: str
+
+
+DEFAULT_LOCATION_KEYWORDS: tuple[str, ...] = (
+    "madrid",
+    "comunidad de madrid",
+    "pozuelo",
+    "boadilla",
+    "alcobendas",
+    "las rozas",
+    "tres cantos",
+    "getafe",
+    "spain",
+    "espana",
+    "emea-spain",
+    "remote",
+    "remoto",
+)
+
+DEFAULT_ATS_TITLE_KEYWORDS: tuple[str, ...] = (
+    "data",
+    "analyst",
+    "analytics",
+    "bi",
+    "business intelligence",
+    "risk",
+    "audit",
+    "auditoria",
+    "control",
+    "operations",
+    "automation",
+    "automatizacion",
+    "reporting",
+    "graduate",
+    "ai",
+    "genai",
+    "consultant",
+    "consultor",
+    "riesgo",
+    "riesgos",
+    "datos",
+    "analista",
+)
+
+
+@dataclass(frozen=True)
+class CollectorsConfig:
+    ignore_companies: tuple[str, ...] = ("bbva",)
+    daily_top_k: int = 3
+    min_score: int = 70
+    location_keywords: tuple[str, ...] = DEFAULT_LOCATION_KEYWORDS
+    ats_title_keywords: tuple[str, ...] = DEFAULT_ATS_TITLE_KEYWORDS
+    jobspy: JobSpySettings = field(default_factory=JobSpySettings)
+    jobspy_queries: tuple[JobSpyQuerySpec, ...] = ()
+    ats_boards: tuple[ATSBoardSpec, ...] = ()
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "CollectorsConfig":
+        jobspy_raw = data.get("jobspy", {}) or {}
+        raw_queries = data.get("jobspy_queries")
+        if raw_queries is None:
+            raw_queries = jobspy_raw.get("queries", [])
+
+        queries = tuple(
+            JobSpyQuerySpec(
+                name=str(q.get("name") or f"query_{idx + 1}"),
+                search_term=str(q["search_term"]),
+                location=str(q.get("location", "Madrid")),
+                hours_old=int(q["hours_old"]) if q.get("hours_old") is not None else None,
+                results_wanted=(
+                    int(q["results_wanted"]) if q.get("results_wanted") is not None else None
+                ),
+            )
+            for idx, q in enumerate(raw_queries or [])
+            if isinstance(q, dict) and q.get("search_term")
+        )
+
+        boards = tuple(
+            ATSBoardSpec(
+                company=str(b.get("company") or b["board_token"]),
+                provider=str(b["provider"]).strip().lower(),
+                board_token=str(b["board_token"]).strip(),
+            )
+            for b in (data.get("ats_boards") or [])
+            if isinstance(b, dict) and b.get("provider") and b.get("board_token")
+        )
+
+        sites = tuple(
+            str(s).strip().lower()
+            for s in jobspy_raw.get("sites", ["indeed", "linkedin"])
+            if str(s).strip()
+        ) or ("indeed", "linkedin")
+
+        loc_keywords_raw = data.get("location_keywords")
+        location_keywords = (
+            tuple(str(k) for k in loc_keywords_raw if str(k).strip())
+            if loc_keywords_raw is not None
+            else DEFAULT_LOCATION_KEYWORDS
+        )
+
+        title_keywords_raw = data.get("ats_title_keywords")
+        ats_title_keywords = (
+            tuple(str(k) for k in title_keywords_raw if str(k).strip())
+            if title_keywords_raw is not None
+            else DEFAULT_ATS_TITLE_KEYWORDS
+        )
+
+        return cls(
+            ignore_companies=tuple(
+                str(c).strip() for c in data.get("ignore_companies", ["bbva"]) if str(c).strip()
+            ),
+            daily_top_k=max(1, int(data.get("daily_top_k", 3))),
+            min_score=int(data.get("min_score", 70)),
+            location_keywords=location_keywords,
+            ats_title_keywords=ats_title_keywords,
+            jobspy=JobSpySettings(
+                sites=sites,
+                country_indeed=str(jobspy_raw.get("country_indeed", "Spain")),
+                hours_old=int(jobspy_raw.get("hours_old", 72)),
+                results_wanted=int(jobspy_raw.get("results_wanted", 15)),
+                pause_seconds=max(0.0, float(jobspy_raw.get("pause_seconds", 2.0))),
+                linkedin_fetch_description=bool(
+                    jobspy_raw.get("linkedin_fetch_description", True)
+                ),
+                linkedin_results_wanted=(
+                    max(1, int(jobspy_raw["linkedin_results_wanted"]))
+                    if jobspy_raw.get("linkedin_results_wanted") is not None
+                    else None
+                ),
+                linkedin_pause_seconds=(
+                    max(0.0, float(jobspy_raw["linkedin_pause_seconds"]))
+                    if jobspy_raw.get("linkedin_pause_seconds") is not None
+                    else None
+                ),
+            ),
+            jobspy_queries=queries,
+            ats_boards=boards,
+        )
+
+
+@dataclass(frozen=True)
+class CollectedOffer:
+    title: str
+    company: str
+    location: str
+    modality: str
+    url: str
+    source: str
+    description: str
+    published_at: str = ""
+
+    def to_markdown(self) -> str:
+        """Render the normalized offer as YAML-frontmatter Markdown compatible with data/inbox/."""
+        title_clean = _clean_frontmatter_value(self.title)
+        company_clean = _clean_frontmatter_value(self.company)
+        location_clean = _clean_frontmatter_value(self.location)
+        modality_clean = _clean_frontmatter_value(self.modality)
+        url_clean = _clean_frontmatter_value(self.url)
+        source_clean = _clean_frontmatter_value(self.source)
+        published_clean = _clean_frontmatter_value(self.published_at)
+
+        lines = [
+            "---",
+            f"title: {title_clean}",
+            f"company: {company_clean}",
+            f"location: {location_clean}",
+            f"modality: {modality_clean}",
+            f"url: {url_clean}",
+            f"source: {source_clean}",
+        ]
+        if published_clean:
+            lines.append(f"published_at: {published_clean}")
+        lines.append("---")
+        lines.append("")
+
+        heading = (
+            f"# {title_clean} — {company_clean}"
+            if title_clean and company_clean
+            else f"# {title_clean or company_clean or 'Oferta sin título'}"
+        )
+        lines.append(heading)
+        lines.append("")
+
+        body = (self.description or "").strip()
+        if body:
+            lines.append(body)
+        else:
+            lines.append("(Descripción no disponible en la fuente de origen.)")
+        lines.append("")
+        return "\n".join(lines)
+
+
+@dataclass(frozen=True)
+class CollectorError:
+    source: str
+    target: str
+    message: str
+    status_code: int | None = None
+
+
+@dataclass(frozen=True)
+class CollectorBatchResult:
+    offers: list[CollectedOffer] = field(default_factory=list)
+    errors: list[CollectorError] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class SeenOfferRecord:
+    offer_id: str
+    normalized_url: str
+    seen_at: str
+    score: int
+    recommendation: str
+    title: str = ""
+    company: str = ""
+    source: str = ""
+
+
+@dataclass
+class CollectionReport:
+    source_filter: str
+    dry_run: bool
+    evaluated: bool
+    fetched_count: int
+    ignored_company_count: int
+    duplicate_count: int
+    new_offers_count: int
+    effective_top_k: int
+    effective_min_score: int
+    saved_paths: list[Path] = field(default_factory=list)
+    collected_offers: list[CollectedOffer] = field(default_factory=list)
+    errors: list[CollectorError] = field(default_factory=list)
+    evaluations: list[EvaluationResult] = field(default_factory=list)
+    top_k_results: list[EvaluationResult] = field(default_factory=list)
+    seen_recorded_count: int = 0
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "source_filter": self.source_filter,
+            "dry_run": self.dry_run,
+            "evaluated": self.evaluated,
+            "fetched_count": self.fetched_count,
+            "ignored_company_count": self.ignored_company_count,
+            "duplicate_count": self.duplicate_count,
+            "new_offers_count": self.new_offers_count,
+            "effective_top_k": self.effective_top_k,
+            "effective_min_score": self.effective_min_score,
+            "seen_recorded_count": self.seen_recorded_count,
+            "saved_paths": [str(p) for p in self.saved_paths],
+            "errors": [asdict(err) for err in self.errors],
+            "top_k_results": [r.to_dict() for r in self.top_k_results],
+            "evaluations_count": len(self.evaluations),
+        }

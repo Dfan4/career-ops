@@ -18,6 +18,7 @@ build/
 # Datos reales del usuario (privacidad estricta)
 data/profile.json
 data/master_cv.json
+data/collectors_config.json
 data/inbox/*
 data/archive/*
 data/tracker/*

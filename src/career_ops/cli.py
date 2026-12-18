@@ -8,8 +8,9 @@ import json
 from pathlib import Path
 import sys
 
-from career_ops.models import EvaluationResult
+from career_ops.models import CollectionReport, EvaluationResult
 from career_ops.service import (
+    collect_offers,
     evaluate_inbox,
     evaluate_offer_file,
     get_market_report,
@@ -51,6 +52,61 @@ def _format_evaluation(result: EvaluationResult, *, dry_run: bool) -> str:
         lines.append(f"Archivo        : {result.archive_path}")
         lines.append(f"Ficha          : {result.draft_path}")
         lines.append(f"CV ATS HTML    : {result.cv_html_path or 'No generado (oferta descartada o sin master_cv)'}")
+    return "\n".join(lines)
+
+
+def _format_collection_report(report: CollectionReport) -> str:
+    mode_tag = " [DRY-RUN]" if report.dry_run else ""
+    lines = [
+        f"=== Ingesta automatica (source={report.source_filter}){mode_tag} ===",
+        f"Recogidas      : {report.fetched_count}",
+        f"Ignoradas emp. : {report.ignored_company_count}",
+        f"Duplicadas     : {report.duplicate_count}",
+        f"Nuevas         : {report.new_offers_count}",
+    ]
+    if report.evaluated and not report.dry_run:
+        lines.append(f"Vistas (jsonl) : {report.seen_recorded_count}")
+    if not report.dry_run:
+        lines.append(f"Guardadas inbox: {len(report.saved_paths)}")
+
+    if report.errors:
+        lines.append(f"Errores parciales ({len(report.errors)}):")
+        for err in report.errors:
+            code_tag = f" [HTTP {err.status_code}]" if err.status_code else ""
+            lines.append(f"  - {err.source} ({err.target}){code_tag}: {err.message}")
+
+    if report.evaluated:
+        lines.append("")
+        lines.append(
+            f"=== Top {report.effective_top_k} diario "
+            f"(score >= {report.effective_min_score}, sin DESCARTAR) ==="
+        )
+        if not report.top_k_results:
+            lines.append(
+                f"  (ninguna oferta nueva supero el umbral de {report.effective_min_score} puntos)"
+            )
+        else:
+            for idx, res in enumerate(report.top_k_results, start=1):
+                lines.append(
+                    f"  #{idx} [{res.score}/100 | {res.recommendation}] "
+                    f"{res.offer.title or 'Sin titulo'} @ {res.offer.company or 'Empresa desconocida'} "
+                    f"({res.offer.location or 'Sin ubicacion'})"
+                )
+                lines.append(f"     Offer ID : {res.offer.offer_id}")
+                if res.offer.url:
+                    lines.append(f"     URL      : {res.offer.url}")
+                if not report.dry_run:
+                    lines.append(f"     Ficha    : {res.draft_path}")
+                    lines.append(f"     CV HTML  : {res.cv_html_path or 'No generado'}")
+    elif report.collected_offers:
+        lines.append("")
+        lines.append("Ofertas nuevas detectadas:")
+        for offer in report.collected_offers:
+            lines.append(
+                f"  - {offer.title or 'Sin titulo'} @ {offer.company or 'Empresa desconocida'} "
+                f"[{offer.source}] ({offer.location or 'Sin ubicacion'})"
+            )
+
     return "\n".join(lines)
 
 
@@ -127,6 +183,57 @@ def _build_parser() -> argparse.ArgumentParser:
     p_market.add_argument("--base-dir", type=Path, default=None, help="Directorio raiz del workspace.")
     p_market.add_argument("--tracker", type=Path, default=None, help="Ruta a applications.csv.")
     p_market.add_argument("--top", type=int, default=15, help="Numero maximo de skills a mostrar.")
+
+    # collect
+    p_collect = sub.add_parser(
+        "collect",
+        help="Ingesta automatica desde JobSpy (Indeed/LinkedIn) y APIs publicas ATS (Greenhouse/Lever).",
+    )
+    p_collect.add_argument(
+        "--source",
+        choices=("all", "jobspy", "ats"),
+        default="all",
+        help="Fuente de ingesta: all, jobspy o ats (defecto: all).",
+    )
+    p_collect.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Simula la ingesta (y evaluacion si se pasa --evaluate) sin escribir ningun archivo.",
+    )
+    p_collect.add_argument(
+        "--evaluate",
+        action="store_true",
+        help="Evalua ofertas nuevas en memoria, registra seen_offers.jsonl y persiste solo el Top-K diario.",
+    )
+    p_collect.add_argument(
+        "--top-k",
+        dest="top_k",
+        type=int,
+        default=None,
+        help="Maximo de ofertas diarias a seleccionar/persistir (defecto: daily_top_k de configuracion, 3).",
+    )
+    p_collect.add_argument(
+        "--min-score",
+        dest="min_score",
+        type=int,
+        default=None,
+        help="Score minimo para entrar en el Top-K diario (defecto: min_score de configuracion, 70).",
+    )
+    p_collect.add_argument(
+        "--config",
+        type=Path,
+        default=None,
+        help="Ruta a collectors_config.json (fallback automatico a collectors_config.example.json).",
+    )
+    p_collect.add_argument("--base-dir", type=Path, default=None, help="Directorio raiz del workspace.")
+    p_collect.add_argument("--profile", type=Path, default=None, help="Ruta a profile.json.")
+    p_collect.add_argument("--master-cv", type=Path, default=None, help="Ruta a master_cv.json.")
+    p_collect.add_argument(
+        "--json",
+        dest="output_json",
+        action="store_true",
+        help="Imprime el reporte de ingesta en formato JSON.",
+    )
 
     return parser
 
@@ -240,6 +347,24 @@ def main(argv: list[str] | None = None) -> int:
                 print("  (sin gaps registrados)")
             for item in report.top_missing_skills:
                 print(f"  - {item.skill}: {item.count} ({item.percentage}%)")
+            return 0
+
+        if args.command == "collect":
+            report = collect_offers(
+                source=args.source,
+                base_dir=args.base_dir,
+                collectors_config_path=args.config,
+                profile_path=args.profile,
+                master_cv_path=args.master_cv,
+                dry_run=args.dry_run,
+                evaluate=args.evaluate,
+                top_k=args.top_k,
+                min_score=args.min_score,
+            )
+            if args.output_json:
+                print(json.dumps(report.to_dict(), ensure_ascii=False, indent=2))
+            else:
+                print(_format_collection_report(report))
             return 0
 
     except (FileNotFoundError, KeyError, ValueError) as exc:

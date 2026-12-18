@@ -2,15 +2,26 @@
 
 from __future__ import annotations
 
-from datetime import date, datetime
+from datetime import date, datetime, timezone
+import json
 from pathlib import Path
+import re
 
 from career_ops.archive import archive_offer
+from career_ops.collectors import (
+    ATSCollector,
+    BaseCollector,
+    JobSpyCollector,
+    is_ignored_company,
+    normalize_url,
+)
 from career_ops.config import (
     WorkspacePaths,
+    load_collectors_config,
     load_local_env,
     load_master_cv,
     load_profile,
+    resolve_collectors_config_path,
     resolve_master_cv_path,
     resolve_profile_path,
 )
@@ -20,16 +31,22 @@ from career_ops.market import analyze_market_from_tracker
 from career_ops.models import (
     REC_DISCARD,
     CandidateProfile,
+    CollectedOffer,
+    CollectionReport,
+    CollectorError,
+    CollectorsConfig,
     EvaluationResult,
     MarketReport,
     OfferInput,
+    SeenOfferRecord,
     TrackerRecord,
     TrackerStatus,
 )
-from career_ops.parser import parse_offer
-from career_ops.scorer import score_offer
+from career_ops.parser import parse_offer, parse_offer_file
+from career_ops.scorer import is_incomplete_description_result, score_offer
 from career_ops.tracker import (
     get_tracker_status,
+    load_tracker_rows,
     update_application as _tracker_update_application,
     upsert_evaluation,
 )
@@ -228,3 +245,350 @@ def get_market_report(
     paths = WorkspacePaths.from_base_dir(root)
     target_tracker = (tracker_path or paths.tracker_path).resolve()
     return analyze_market_from_tracker(target_tracker, top_n=top_n)
+
+
+_ARCHIVE_OFFER_ID_RE = re.compile(r"<!--\s*offer_id:\s*(.+?)\s*-->")
+_ARCHIVE_URL_RE = re.compile(r"<!--\s*url:\s*(.+?)\s*-->")
+
+
+def load_seen_offers(seen_offers_path: Path) -> list[SeenOfferRecord]:
+    """Load lightweight deduplication records from data/tracker/seen_offers.jsonl."""
+    if not seen_offers_path.is_file():
+        return []
+    records: list[SeenOfferRecord] = []
+    for line in seen_offers_path.read_text(encoding="utf-8").splitlines():
+        raw = line.strip()
+        if not raw:
+            continue
+        try:
+            item = json.loads(raw)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(item, dict):
+            continue
+        offer_id = str(item.get("offer_id") or "").strip()
+        if not offer_id:
+            continue
+        records.append(
+            SeenOfferRecord(
+                offer_id=offer_id,
+                normalized_url=str(item.get("normalized_url") or "").strip(),
+                seen_at=str(item.get("seen_at") or "").strip(),
+                score=int(item.get("score") or 0),
+                recommendation=str(item.get("recommendation") or "").strip(),
+                title=str(item.get("title") or "").strip(),
+                company=str(item.get("company") or "").strip(),
+                source=str(item.get("source") or "").strip(),
+            )
+        )
+    return records
+
+
+def append_seen_offers(
+    seen_offers_path: Path,
+    records: list[SeenOfferRecord],
+) -> int:
+    """Append newly evaluated offer records to seen_offers.jsonl."""
+    if not records:
+        return 0
+    seen_offers_path.parent.mkdir(parents=True, exist_ok=True)
+    with seen_offers_path.open("a", encoding="utf-8", newline="\n") as fh:
+        for rec in records:
+            payload = {
+                "offer_id": rec.offer_id,
+                "normalized_url": rec.normalized_url,
+                "seen_at": rec.seen_at,
+                "score": rec.score,
+                "recommendation": rec.recommendation,
+                "title": rec.title,
+                "company": rec.company,
+                "source": rec.source,
+            }
+            fh.write(json.dumps(payload, ensure_ascii=False) + "\n")
+    return len(records)
+
+
+def _build_dedup_index(paths: WorkspacePaths) -> tuple[set[str], set[str]]:
+    """Build known (offer_ids, normalized_urls) across tracker, seen_offers, archive, and inbox."""
+    known_ids: set[str] = set()
+    known_urls: set[str] = set()
+
+    # 1. Tracker CSV (applications.csv)
+    for row in load_tracker_rows(paths.tracker_path):
+        oid = row.get("offer_id", "").strip()
+        if oid:
+            known_ids.add(oid)
+
+    # 2. Lightweight seen offers memory (seen_offers.jsonl)
+    for rec in load_seen_offers(paths.seen_offers_path):
+        if rec.offer_id:
+            known_ids.add(rec.offer_id)
+        norm_url = normalize_url(rec.normalized_url)
+        if norm_url:
+            known_urls.add(norm_url)
+
+    # 3. Frozen archive (data/archive/*.md)
+    if paths.archive_dir.is_dir():
+        for md_file in paths.archive_dir.glob("*.md"):
+            if not md_file.is_file():
+                continue
+            known_ids.add(md_file.stem)
+            try:
+                content = md_file.read_text(encoding="utf-8")
+            except OSError:
+                continue
+            oid_match = _ARCHIVE_OFFER_ID_RE.search(content)
+            if oid_match and oid_match.group(1).strip():
+                known_ids.add(oid_match.group(1).strip())
+            url_match = _ARCHIVE_URL_RE.search(content)
+            if url_match and url_match.group(1).strip():
+                norm_url = normalize_url(url_match.group(1).strip())
+                if norm_url:
+                    known_urls.add(norm_url)
+            else:
+                # Fallback: parse frontmatter/inline URL if archive header lacks url
+                parsed = parse_offer(OfferInput(raw_text=content, source_name=md_file.name))
+                norm_url = normalize_url(parsed.url)
+                if norm_url:
+                    known_urls.add(norm_url)
+
+    # 4. Existing inbox files (data/inbox/*.md, excluding *.example.md)
+    if paths.inbox_dir.is_dir():
+        for md_file in paths.inbox_dir.glob("*.md"):
+            if not md_file.is_file() or md_file.name.lower().endswith(".example.md"):
+                continue
+            try:
+                parsed = parse_offer_file(md_file)
+            except OSError:
+                continue
+            if parsed.offer_id:
+                known_ids.add(parsed.offer_id)
+            norm_url = normalize_url(parsed.url)
+            if norm_url:
+                known_urls.add(norm_url)
+
+    return known_ids, known_urls
+
+
+def select_daily_top_k(
+    evaluations: list[EvaluationResult],
+    *,
+    top_k: int = 3,
+    min_score: int = 70,
+) -> list[EvaluationResult]:
+    """Select strictly up to top_k offers meeting score >= min_score, != DESCARTAR, and complete description.
+
+    Never pads with offers below min_score, discarded offers, or offers with incomplete/blocked descriptions.
+    """
+    if top_k <= 0:
+        return []
+    eligible = [
+        res
+        for res in evaluations
+        if (
+            res.score >= min_score
+            and res.recommendation != REC_DISCARD
+            and not is_incomplete_description_result(res)
+        )
+    ]
+    eligible.sort(key=lambda r: (-r.score, r.offer.offer_id))
+    return eligible[:top_k]
+
+
+def _resolve_collectors(
+    source: str,
+    injected: list[BaseCollector] | None,
+) -> list[BaseCollector]:
+    valid_sources = {"all", "jobspy", "ats"}
+    cleaned = source.strip().lower()
+    if cleaned not in valid_sources:
+        raise ValueError(
+            f"Fuente inválida: '{source}'. Opciones válidas: all, jobspy, ats."
+        )
+    if injected is not None:
+        if cleaned == "all":
+            return list(injected)
+        return [c for c in injected if c.name == cleaned]
+
+    if cleaned == "jobspy":
+        return [JobSpyCollector()]
+    if cleaned == "ats":
+        return [ATSCollector()]
+    return [JobSpyCollector(), ATSCollector()]
+
+
+def collect_offers(
+    *,
+    source: str = "all",
+    base_dir: Path | None = None,
+    collectors_config: CollectorsConfig | None = None,
+    collectors_config_path: Path | None = None,
+    profile: CandidateProfile | None = None,
+    profile_path: Path | None = None,
+    master_cv_path: Path | None = None,
+    dry_run: bool = False,
+    evaluate: bool = False,
+    top_k: int | None = None,
+    min_score: int | None = None,
+    collectors: list[BaseCollector] | None = None,
+    cv_budget: CVPageBudget | None = None,
+    now: datetime | None = None,
+) -> CollectionReport:
+    """Ingest offers from configured collectors with filtering, deduplication, and optional Top-K evaluation."""
+    root = (base_dir or Path.cwd()).resolve()
+    load_local_env(root)
+    paths = WorkspacePaths.from_base_dir(root)
+
+    active_config = collectors_config or load_collectors_config(
+        resolve_collectors_config_path(root, explicit_path=collectors_config_path)
+    )
+    effective_top_k = active_config.daily_top_k if top_k is None else top_k
+    if effective_top_k < 1:
+        raise ValueError("El parámetro --top-k debe ser un entero mayor o igual a 1.")
+    effective_min_score = (
+        active_config.min_score if min_score is None else min_score
+    )
+
+    active_collectors = _resolve_collectors(source, collectors)
+
+    fetched_offers: list[CollectedOffer] = []
+    errors: list[CollectorError] = []
+    for collector in active_collectors:
+        try:
+            batch = collector.collect(active_config)
+        except Exception as exc:
+            errors.append(
+                CollectorError(
+                    source=collector.name,
+                    target="collector",
+                    message=str(exc),
+                )
+            )
+            continue
+        fetched_offers.extend(batch.offers)
+        errors.extend(batch.errors)
+
+    known_ids, known_urls = _build_dedup_index(paths)
+
+    ignored_company_count = 0
+    duplicate_count = 0
+    accepted: list[tuple[CollectedOffer, str, str, str]] = []
+
+    for offer in fetched_offers:
+        if is_ignored_company(offer.company, active_config.ignore_companies):
+            ignored_company_count += 1
+            continue
+
+        md_text = offer.to_markdown()
+        parsed = parse_offer(OfferInput(raw_text=md_text, source_name=offer.source))
+        offer_id = parsed.offer_id
+        norm_url = normalize_url(offer.url)
+
+        if offer_id in known_ids or (norm_url and norm_url in known_urls):
+            duplicate_count += 1
+            continue
+
+        known_ids.add(offer_id)
+        if norm_url:
+            known_urls.add(norm_url)
+        accepted.append((offer, md_text, offer_id, norm_url))
+
+    saved_paths: list[Path] = []
+    evaluations: list[EvaluationResult] = []
+    top_k_results: list[EvaluationResult] = []
+    seen_recorded_count = 0
+
+    if evaluate:
+        active_profile = profile or load_profile(
+            resolve_profile_path(root, explicit_path=profile_path)
+        )
+        by_offer_id: dict[str, tuple[CollectedOffer, str, str]] = {}
+        for offer, md_text, offer_id, norm_url in accepted:
+            eval_res = evaluate_offer_text(
+                md_text,
+                source_name=f"{offer_id}.md",
+                base_dir=root,
+                profile=active_profile,
+                dry_run=True,
+                cv_budget=cv_budget,
+                now=now,
+            )
+            evaluations.append(eval_res)
+            by_offer_id[eval_res.offer.offer_id] = (offer, md_text, norm_url)
+
+        preliminary_top_k = select_daily_top_k(
+            evaluations,
+            top_k=effective_top_k,
+            min_score=effective_min_score,
+        )
+
+        if dry_run:
+            top_k_results = preliminary_top_k
+        else:
+            ts = (now or datetime.now(timezone.utc)).isoformat(timespec="seconds")
+            seen_records = [
+                SeenOfferRecord(
+                    offer_id=res.offer.offer_id,
+                    normalized_url=by_offer_id[res.offer.offer_id][2],
+                    seen_at=ts,
+                    score=res.score,
+                    recommendation=res.recommendation,
+                    title=res.offer.title,
+                    company=res.offer.company,
+                    source=res.offer.source,
+                )
+                for res in evaluations
+            ]
+            seen_recorded_count = append_seen_offers(
+                paths.seen_offers_path, seen_records
+            )
+
+            persisted_by_id: dict[str, EvaluationResult] = {}
+            if preliminary_top_k:
+                paths.inbox_dir.mkdir(parents=True, exist_ok=True)
+            for res in preliminary_top_k:
+                oid = res.offer.offer_id
+                _, md_text, _ = by_offer_id[oid]
+                inbox_file = paths.inbox_dir / f"{oid}.md"
+                inbox_file.write_text(md_text, encoding="utf-8")
+                saved_paths.append(inbox_file)
+                persisted = evaluate_offer_file(
+                    inbox_file,
+                    base_dir=root,
+                    profile=active_profile,
+                    master_cv_path=master_cv_path,
+                    dry_run=False,
+                    cv_budget=cv_budget,
+                    now=now,
+                )
+                top_k_results.append(persisted)
+                persisted_by_id[oid] = persisted
+
+            evaluations = [
+                persisted_by_id.get(res.offer.offer_id, res) for res in evaluations
+            ]
+    else:
+        if not dry_run and accepted:
+            paths.inbox_dir.mkdir(parents=True, exist_ok=True)
+            for _, md_text, offer_id, _ in accepted:
+                inbox_file = paths.inbox_dir / f"{offer_id}.md"
+                inbox_file.write_text(md_text, encoding="utf-8")
+                saved_paths.append(inbox_file)
+
+    return CollectionReport(
+        source_filter=source.strip().lower(),
+        dry_run=dry_run,
+        evaluated=evaluate,
+        fetched_count=len(fetched_offers),
+        ignored_company_count=ignored_company_count,
+        duplicate_count=duplicate_count,
+        new_offers_count=len(accepted),
+        effective_top_k=effective_top_k,
+        effective_min_score=effective_min_score,
+        saved_paths=saved_paths,
+        collected_offers=[item[0] for item in accepted],
+        errors=errors,
+        evaluations=evaluations,
+        top_k_results=top_k_results,
+        seen_recorded_count=seen_recorded_count,
+    )

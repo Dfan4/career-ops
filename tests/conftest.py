@@ -40,4 +40,8 @@ def isolated_workspace(tmp_path: Path) -> Path:
         REPO_ROOT / "data" / "master_cv.example.json",
         tmp_path / "data" / "master_cv.example.json",
     )
+    shutil.copy2(
+        REPO_ROOT / "data" / "collectors_config.example.json",
+        tmp_path / "data" / "collectors_config.example.json",
+    )
     return tmp_path

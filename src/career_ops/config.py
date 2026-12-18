@@ -10,7 +10,7 @@ from typing import Any
 
 from dotenv import load_dotenv
 
-from career_ops.models import CandidateProfile
+from career_ops.models import CandidateProfile, CollectorsConfig
 
 
 @dataclass(frozen=True)
@@ -20,6 +20,7 @@ class WorkspacePaths:
     inbox_dir: Path
     archive_dir: Path
     tracker_path: Path
+    seen_offers_path: Path
     outputs_dir: Path
     drafts_dir: Path
     cv_dir: Path
@@ -35,6 +36,7 @@ class WorkspacePaths:
             inbox_dir=data_dir / "inbox",
             archive_dir=data_dir / "archive",
             tracker_path=data_dir / "tracker" / "applications.csv",
+            seen_offers_path=data_dir / "tracker" / "seen_offers.jsonl",
             outputs_dir=outputs_dir,
             drafts_dir=outputs_dir / "drafts",
             cv_dir=outputs_dir / "cv",
@@ -117,3 +119,41 @@ def load_profile(path: Path) -> CandidateProfile:
 
 def load_master_cv(path: Path) -> dict[str, Any]:
     return json.loads(path.read_text(encoding="utf-8"))
+
+
+def resolve_collectors_config_path(
+    base_dir: Path | None = None,
+    explicit_path: Path | None = None,
+) -> Path:
+    """Resolve collectors config JSON path with safe fallback to collectors_config.example.json."""
+    if explicit_path is not None:
+        resolved = explicit_path.resolve()
+        if not resolved.is_file():
+            raise FileNotFoundError(f"Collectors config file not found: '{resolved}'")
+        return resolved
+
+    root = (base_dir or Path.cwd()).resolve()
+    env_override = os.getenv("CAREER_OPS_COLLECTORS_CONFIG_PATH")
+    if env_override:
+        candidate = Path(env_override)
+        if not candidate.is_absolute():
+            candidate = root / candidate
+        if candidate.is_file():
+            return candidate.resolve()
+
+    real_config = root / "data" / "collectors_config.json"
+    if real_config.is_file():
+        return real_config.resolve()
+
+    example_config = root / "data" / "collectors_config.example.json"
+    if example_config.is_file():
+        return example_config.resolve()
+
+    raise FileNotFoundError(
+        f"No collectors config file found at '{real_config}' or '{example_config}'."
+    )
+
+
+def load_collectors_config(path: Path) -> CollectorsConfig:
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    return CollectorsConfig.from_dict(raw)

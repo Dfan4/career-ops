@@ -51,8 +51,8 @@ company: Revolut
 location: Madrid
 modality: Híbrido
 ---
-Graduate / Junior Data Analyst en Madrid híbrido, 0-2 años de experiencia.
-Requisitos: SQL, Python, Power BI, Excel, ETL, KPIs y automatización.
+Buscamos Graduate / Junior Data Analyst en Madrid en modalidad híbrida con 0-2 años de experiencia.
+Requisitos técnicos: SQL, Python, Power BI, Excel, ETL, reporting de KPIs y automatización de procesos.
 """
     res_pref = _eval(raw_preferred, sample_profile)
     assert res_pref.company_type == COMPANY_PREFERRED_END_CLIENT
@@ -67,8 +67,8 @@ company: Energía Ibérica Nueva
 location: Madrid
 modality: Híbrido
 ---
-Compañía multinacional del IBEX 35 con presencia internacional busca Junior Data Analyst.
-Experiencia 0-2 años. Stack: SQL, Python, Power BI, Excel.
+Compañía multinacional del IBEX 35 con presencia internacional busca Junior Data Analyst para su equipo en Madrid.
+Experiencia 0-2 años. Stack técnico: SQL, Python, Power BI, Excel y reporting de negocio.
 """
     res_sig = _eval(raw_signal, sample_profile)
     assert res_sig.company_type == COMPANY_END_CLIENT
@@ -151,7 +151,8 @@ company: Repsol
 location: Madrid
 modality: Híbrido
 ---
-Experiencia requerida: 2-3 años en Business Intelligence, SQL, Power BI, Python y Excel.
+Buscamos perfil para el equipo de analítica corporativa en Madrid en modalidad híbrida.
+Experiencia requerida: 2-3 años en Business Intelligence, SQL, Power BI, Python, Excel y cuadros de mando.
 """
     res_viable = _eval(raw_viable, sample_profile)
     assert res_viable.red_flags == []
@@ -266,7 +267,8 @@ company: Sanitas
 location: Madrid
 modality: Híbrido
 ---
-0-2 años en SQL, Python, Power BI y Excel.
+Buscamos Junior Data Analyst para incorporación en nuestras oficinas de Madrid en formato híbrido.
+Experiencia de 0-2 años en SQL, Python, Power BI y Excel avanzado.
 Valorable conocimientos de alemán o francés como plus.
 """
     res_opt = _eval(raw_optional, sample_profile)
@@ -315,6 +317,7 @@ company: Roche
 location: Madrid
 modality: Híbrido
 ---
+Buscamos Junior Data & BI Analyst para el equipo de analítica comercial en Madrid en formato híbrido.
 Experiencia: 0-2 años en Madrid híbrido.
 ## Requisitos
 - Imprescindible SQL, Python, Power BI, Excel, ETL, dbt, Snowflake y Airflow.
@@ -324,3 +327,154 @@ Experiencia: 0-2 años en Madrid híbrido.
     assert res_gaps.score >= 75
     assert "dbt" in res_gaps.missing_core_skills
     assert res_gaps.recommendation == REC_ADAPT_CV
+
+
+@pytest.mark.parametrize(
+    "company,location,modality,extra_body",
+    [
+        ("N26", "Berlin, Germany", "Remoto", "Flexible remote and hybrid work in Berlin."),
+        ("Adyen", "São Paulo", "Híbrido", "Hybrid / remote culture. Global offices in Madrid, Amsterdam and São Paulo."),
+        ("Adyen", "Amsterdam", "Remoto", "Remote friendly team based in Amsterdam with modern data stack."),
+        ("Stripe", "London, UK", "Híbrido", "Hybrid / remote options in London office."),
+        ("Stripe", "Remote - US", "Remoto", "100% remote opportunity across the US."),
+    ],
+)
+def test_foreign_locations_with_remote_or_hybrid_are_always_discarded(
+    company: str,
+    location: str,
+    modality: str,
+    extra_body: str,
+    sample_profile: CandidateProfile,
+) -> None:
+    raw = f"""---
+title: Junior Data & BI Analyst
+company: {company}
+location: {location}
+modality: {modality}
+---
+{extra_body}
+Buscamos perfil junior con 0-2 años de experiencia en SQL, Python, Power BI, Excel, ETL y reporting de KPIs.
+Idiomas: inglés fluido. Gran compañía internacional con cultura innovadora.
+"""
+    res = _eval(raw, sample_profile)
+    assert res.breakdown.location_score == 0
+    assert len(res.red_flags) >= 1
+    assert res.recommendation == REC_DISCARD
+
+
+@pytest.mark.parametrize(
+    "location,modality",
+    [
+        ("Pozuelo de Alarcón", "Híbrido"),
+        ("Boadilla del Monte", "Híbrido"),
+        ("Alcobendas, Comunidad de Madrid", "Híbrido"),
+        ("Las Rozas", "Híbrido"),
+        ("Remote - España", "Remoto"),
+        ("EMEA-Spain (Remote)", "Remoto"),
+    ],
+)
+def test_madrid_municipalities_and_explicit_remote_spain_are_accepted(
+    location: str,
+    modality: str,
+    sample_profile: CandidateProfile,
+) -> None:
+    raw = f"""---
+title: Junior Data & BI Analyst
+company: Santander
+location: {location}
+modality: {modality}
+---
+Buscamos perfil junior con 0-2 años de experiencia en SQL, Python, Power BI, Excel, ETL y reporting de KPIs.
+Equipo internacional de datos con impacto directo en negocio y formación continua en analítica.
+"""
+    res = _eval(raw, sample_profile)
+    assert res.red_flags == []
+    assert res.breakdown.location_score >= 12
+    assert res.recommendation == REC_APPLY_NOW
+
+
+@pytest.mark.parametrize(
+    "incompatible_title",
+    [
+        "Senior Fraud Risk Management Analyst",
+        "Product Manager - BI",
+        "Sr. Data Analyst",
+        "Lead BI Analyst",
+        "Staff Risk Analytics Analyst",
+        "Principal Data Analyst",
+        "Head of Data & BI",
+        "Director of Risk Analytics",
+        "VP Data & Analytics",
+    ],
+)
+def test_incompatible_seniority_titles_discarded_even_with_low_years_in_body(
+    incompatible_title: str,
+    sample_profile: CandidateProfile,
+) -> None:
+    raw = f"""---
+title: {incompatible_title}
+company: Santander
+location: Madrid
+modality: Híbrido
+---
+Buscamos profesional en Madrid en modalidad híbrida con 1-2 años en herramientas de datos y reporting.
+Requisitos técnicos: SQL, Python, Power BI, Excel, ETL, automatización y gestión de riesgos.
+"""
+    res = _eval(raw, sample_profile)
+    assert res.breakdown.experience_score == 0
+    assert any("seniority incompatible" in rf.lower() for rf in res.red_flags)
+    assert res.recommendation == REC_DISCARD
+
+
+def test_risk_management_analyst_is_not_blocked_by_manager_rule(
+    sample_profile: CandidateProfile,
+) -> None:
+    raw = """---
+title: Risk Management Analyst
+company: Santander
+location: Madrid
+modality: Híbrido
+---
+Buscamos Risk Management Analyst en Madrid (modelo híbrido) para perfiles junior con 0-2 años de experiencia.
+Requisitos técnicos: SQL, Python, Power BI, Excel avanzado, análisis de riesgos, controles internos y KPIs.
+Idiomas: español e inglés B2/C1.
+"""
+    res = _eval(raw, sample_profile)
+    assert res.red_flags == []
+    assert res.breakdown.experience_score == 15
+    assert res.score >= 85
+    assert res.recommendation == REC_APPLY_NOW
+
+
+@pytest.mark.parametrize(
+    "description_body",
+    [
+        "",
+        "(Descripción no disponible en la fuente de origen.)",
+        "Rol junior en Madrid con SQL, Python y Power BI.",
+    ],
+)
+def test_incomplete_or_429_blocked_description_never_receives_apply_now(
+    description_body: str,
+    sample_profile: CandidateProfile,
+) -> None:
+    raw = f"""---
+title: Junior Data Analyst Power BI SQL
+company: Santander
+location: Madrid
+modality: Híbrido
+source: jobspy:linkedin
+---
+
+# Junior Data Analyst Power BI SQL — Santander
+
+{description_body}
+"""
+    res = _eval(raw, sample_profile)
+    assert res.recommendation != REC_APPLY_NOW
+    assert res.recommendation == REC_REVIEW_DOUBT
+    assert res.score <= 55
+    assert any(
+        "descripción incompleta / bloqueada en descarga" in q.lower()
+        for q in res.clarification_questions
+    )
