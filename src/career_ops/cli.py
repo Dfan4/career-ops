@@ -14,8 +14,10 @@ from career_ops.models import (
     QUEUE_STATUS_SKIPPED,
     CandidateQueueRecord,
     CollectionReport,
+    DailyRunReport,
     EvaluationResult,
     SkipResult,
+    TelegramSyncReport,
 )
 from career_ops.service import (
     collect_offers,
@@ -24,7 +26,9 @@ from career_ops.service import (
     get_candidate_queue,
     get_market_report,
     get_status,
+    run_daily,
     skip_offer,
+    sync_telegram,
     update_application,
 )
 
@@ -92,6 +96,8 @@ def _format_collection_report(report: CollectionReport) -> str:
     if report.evaluated and not report.dry_run:
         lines.append(f"Vistas (jsonl) : {report.seen_recorded_count}")
         lines.append(f"En cola (jsonl): {report.queued_count}")
+        if report.reserve_results:
+            lines.append(f"Reserva lista  : {len(report.reserve_results)} (ficha + CV pre-materializados)")
     if not report.dry_run:
         lines.append(f"Guardadas inbox: {len(report.saved_paths)}")
 
@@ -217,6 +223,64 @@ def _format_queue(
     return "\n".join(lines)
 
 
+def _format_telegram_sync_report(report: TelegramSyncReport) -> str:
+    lines = [
+        "=== Sincronizacion Telegram ===",
+        f"Estado         : {report.status} (habilitado={'si' if report.enabled else 'no'})",
+        f"Updates leidos : {report.updates_fetched}",
+        f"Botones        : {report.processed_callbacks}",
+        f"Comandos       : {report.processed_commands}",
+        f"Ignorados auth : {report.ignored_unauthorized}",
+    ]
+    if report.applied_offer_ids:
+        lines.append(f"Aplicadas      : {', '.join(report.applied_offer_ids)}")
+    if report.discarded_offer_ids:
+        lines.append(f"Descartadas    : {', '.join(report.discarded_offer_ids)}")
+    if report.skipped_offer_ids:
+        lines.append(f"Saltadas       : {', '.join(report.skipped_offer_ids)}")
+    if report.promoted_offer_ids:
+        lines.append(f"Promocionadas  : {', '.join(report.promoted_offer_ids)}")
+    if report.last_update_id is not None:
+        lines.append(f"Ultimo update  : {report.last_update_id}")
+    if report.errors:
+        lines.append(f"Avisos/Errores ({len(report.errors)}):")
+        for err in report.errors:
+            lines.append(f"  - {err}")
+    return "\n".join(lines)
+
+
+def _format_daily_run_report(report: DailyRunReport) -> str:
+    mode_tag = " [DRY-RUN]" if report.dry_run else ""
+    lines = [
+        f"=== Ejecucion diaria career-ops{mode_tag} ===",
+        f"IA activa      : {'si' if report.use_ai else 'no'}",
+        f"Telegram       : {'si' if report.telegram_enabled else 'no'}",
+    ]
+    if report.sync_report is not None:
+        lines.append("")
+        lines.append(_format_telegram_sync_report(report.sync_report))
+    if report.collection_report is not None:
+        lines.append("")
+        lines.append(_format_collection_report(report.collection_report))
+    if report.telegram_enabled and not report.dry_run:
+        sent_count = sum(1 for n in report.notifications if n.sent)
+        skipped_dup = sum(1 for n in report.notifications if n.skipped_already_notified)
+        pdf_count = sum(1 for n in report.notifications if n.pdf_sent)
+        lines.append("")
+        lines.append("=== Notificaciones Telegram ===")
+        lines.append(f"Enviadas       : {sent_count} (PDFs adjuntados: {pdf_count})")
+        if skipped_dup:
+            lines.append(f"Ya notificadas : {skipped_dup}")
+        if report.zero_new_summary_sent:
+            lines.append("Resumen 0 new  : enviado")
+    if report.telegram_errors:
+        lines.append("")
+        lines.append(f"Errores Telegram ({len(report.telegram_errors)}):")
+        for err in report.telegram_errors:
+            lines.append(f"  - {err}")
+    return "\n".join(lines)
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m career_ops.cli",
@@ -326,6 +390,13 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Maximo de ofertas diarias a seleccionar/persistir (defecto: daily_top_k de configuracion, 3).",
     )
     p_collect.add_argument(
+        "--reserve-k",
+        dest="reserve_k",
+        type=int,
+        default=0,
+        help="Ofertas adicionales en cola a pre-materializar (ficha + CV HTML/PDF) sin presentar todavia (defecto: 0).",
+    )
+    p_collect.add_argument(
         "--min-score",
         dest="min_score",
         type=int,
@@ -393,6 +464,111 @@ def _build_parser() -> argparse.ArgumentParser:
         dest="output_json",
         action="store_true",
         help="Imprime la cola en formato JSON.",
+    )
+
+    # telegram-sync
+    p_tg = sub.add_parser(
+        "telegram-sync",
+        help="Procesa botones pendientes (Aplicada/Saltar/Descartar) y comandos simples de Telegram.",
+    )
+    p_tg.add_argument(
+        "--watch",
+        action="store_true",
+        help="Mantiene el proceso escuchando updates de Telegram mientras el PC este encendido.",
+    )
+    p_tg.add_argument(
+        "--poll-interval",
+        dest="poll_interval",
+        type=float,
+        default=2.0,
+        help="Segundos de pausa entre iteraciones en modo --watch (defecto: 2.0).",
+    )
+    p_tg.add_argument(
+        "--long-poll-timeout",
+        dest="long_poll_timeout",
+        type=int,
+        default=20,
+        help="Timeout de long polling de getUpdates en modo --watch (defecto: 20s).",
+    )
+    p_tg.add_argument("--base-dir", type=Path, default=None, help="Directorio raiz del workspace.")
+    p_tg.add_argument("--profile", type=Path, default=None, help="Ruta a profile.json.")
+    p_tg.add_argument("--master-cv", type=Path, default=None, help="Ruta a master_cv.json.")
+    p_tg.add_argument(
+        "--no-ai",
+        dest="no_ai",
+        action="store_true",
+        help="Desactiva la capa de Gemini API si un Saltar promociona una oferta.",
+    )
+    p_tg.add_argument(
+        "--json",
+        dest="output_json",
+        action="store_true",
+        help="Imprime el resultado estructurado en formato JSON.",
+    )
+
+    # run-daily
+    p_daily = sub.add_parser(
+        "run-daily",
+        help="Flujo completo diario: sync Telegram -> collect --source jobspy --evaluate -> notificacion Telegram.",
+    )
+    p_daily.add_argument(
+        "--source",
+        choices=("all", "jobspy", "ats"),
+        default="jobspy",
+        help="Fuente de ingesta diaria (defecto: jobspy).",
+    )
+    p_daily.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Simula la ejecucion sin escribir archivos ni enviar mensajes a Telegram.",
+    )
+    p_daily.add_argument(
+        "--no-ai",
+        dest="no_ai",
+        action="store_true",
+        help="Desactiva la capa de Gemini API tanto en telegram-sync como en collect.",
+    )
+    p_daily.add_argument(
+        "--no-telegram",
+        dest="no_telegram",
+        action="store_true",
+        help="Desactiva por completo el paso de sync y las notificaciones de Telegram.",
+    )
+    p_daily.add_argument(
+        "--top-k",
+        dest="top_k",
+        type=int,
+        default=None,
+        help="Maximo de ofertas diarias a materializar (defecto: configuracion).",
+    )
+    p_daily.add_argument(
+        "--reserve-k",
+        dest="reserve_k",
+        type=int,
+        default=3,
+        help="Ofertas adicionales en cola a pre-materializar (ficha + CV HTML/PDF) sin notificar todavia (defecto: 3).",
+    )
+    p_daily.add_argument(
+        "--min-score",
+        dest="min_score",
+        type=int,
+        default=None,
+        help="Score minimo para entrar en el Top-K diario (defecto: configuracion).",
+    )
+    p_daily.add_argument(
+        "--config",
+        type=Path,
+        default=None,
+        help="Ruta a collectors_config.json.",
+    )
+    p_daily.add_argument("--base-dir", type=Path, default=None, help="Directorio raiz del workspace.")
+    p_daily.add_argument("--profile", type=Path, default=None, help="Ruta a profile.json.")
+    p_daily.add_argument("--master-cv", type=Path, default=None, help="Ruta a master_cv.json.")
+    p_daily.add_argument(
+        "--json",
+        dest="output_json",
+        action="store_true",
+        help="Imprime el reporte diario completo en formato JSON.",
     )
 
     return parser
@@ -522,6 +698,7 @@ def main(argv: list[str] | None = None) -> int:
                 dry_run=args.dry_run,
                 evaluate=args.evaluate,
                 top_k=args.top_k,
+                reserve_k=args.reserve_k,
                 min_score=args.min_score,
                 use_ai=not args.no_ai,
             )
@@ -562,6 +739,42 @@ def main(argv: list[str] | None = None) -> int:
                 print(json.dumps(payload, ensure_ascii=False, indent=2))
             else:
                 print(_format_queue(all_records, show_all=args.show_all))
+            return 0
+
+        if args.command == "telegram-sync":
+            sync_report = sync_telegram(
+                base_dir=args.base_dir,
+                profile_path=args.profile,
+                master_cv_path=args.master_cv,
+                use_ai=not args.no_ai,
+                watch=args.watch,
+                poll_interval=args.poll_interval,
+                long_poll_timeout=args.long_poll_timeout,
+            )
+            if args.output_json:
+                print(json.dumps(sync_report.to_dict(), ensure_ascii=False, indent=2))
+            else:
+                print(_format_telegram_sync_report(sync_report))
+            return 0
+
+        if args.command == "run-daily":
+            daily_report = run_daily(
+                source=args.source,
+                base_dir=args.base_dir,
+                collectors_config_path=args.config,
+                profile_path=args.profile,
+                master_cv_path=args.master_cv,
+                dry_run=args.dry_run,
+                top_k=args.top_k,
+                reserve_k=args.reserve_k,
+                min_score=args.min_score,
+                use_ai=not args.no_ai,
+                use_telegram=not args.no_telegram,
+            )
+            if args.output_json:
+                print(json.dumps(daily_report.to_dict(), ensure_ascii=False, indent=2))
+            else:
+                print(_format_daily_run_report(daily_report))
             return 0
 
     except (FileNotFoundError, KeyError, ValueError) as exc:

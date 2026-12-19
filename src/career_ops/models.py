@@ -580,6 +580,15 @@ class CandidateQueueRecord:
     queued_at: str
     updated_at: str
     raw_markdown: str
+    # Optional pre-materialized artifact paths & AI metadata (Block 2C reserve)
+    archive_path: str = ""
+    draft_path: str = ""
+    cv_html_path: str = ""
+    cv_pdf_path: str = ""
+    cv_pdf_warning: str = ""
+    ai_status: str = ""
+    ai_model: str = ""
+    ai_reason: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -602,6 +611,14 @@ class CandidateQueueRecord:
             queued_at=str(data.get("queued_at") or "").strip(),
             updated_at=str(data.get("updated_at") or "").strip(),
             raw_markdown=str(data.get("raw_markdown") or ""),
+            archive_path=str(data.get("archive_path") or "").strip(),
+            draft_path=str(data.get("draft_path") or "").strip(),
+            cv_html_path=str(data.get("cv_html_path") or "").strip(),
+            cv_pdf_path=str(data.get("cv_pdf_path") or "").strip(),
+            cv_pdf_warning=str(data.get("cv_pdf_warning") or "").strip(),
+            ai_status=str(data.get("ai_status") or "").strip(),
+            ai_model=str(data.get("ai_model") or "").strip(),
+            ai_reason=str(data.get("ai_reason") or "").strip(),
         )
 
 
@@ -641,6 +658,8 @@ class CollectionReport:
     errors: list[CollectorError] = field(default_factory=list)
     evaluations: list[EvaluationResult] = field(default_factory=list)
     top_k_results: list[EvaluationResult] = field(default_factory=list)
+    effective_reserve_k: int = 0
+    reserve_results: list[EvaluationResult] = field(default_factory=list)
     seen_recorded_count: int = 0
     queued_count: int = 0
 
@@ -654,11 +673,72 @@ class CollectionReport:
             "duplicate_count": self.duplicate_count,
             "new_offers_count": self.new_offers_count,
             "effective_top_k": self.effective_top_k,
+            "effective_reserve_k": self.effective_reserve_k,
             "effective_min_score": self.effective_min_score,
             "seen_recorded_count": self.seen_recorded_count,
             "queued_count": self.queued_count,
             "saved_paths": [str(p) for p in self.saved_paths],
             "errors": [asdict(err) for err in self.errors],
             "top_k_results": [r.to_dict() for r in self.top_k_results],
+            "reserve_results": [r.to_dict() for r in self.reserve_results],
             "evaluations_count": len(self.evaluations),
+        }
+
+
+@dataclass
+class TelegramNotificationResult:
+    offer_id: str
+    sent: bool
+    skipped_already_notified: bool = False
+    message_id: int | None = None
+    pdf_sent: bool = False
+    pdf_warning: str | None = None
+    error: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass
+class TelegramSyncReport:
+    enabled: bool
+    status: str  # "ok" | "disabled" | "error"
+    updates_fetched: int = 0
+    processed_callbacks: int = 0
+    processed_commands: int = 0
+    ignored_unauthorized: int = 0
+    applied_offer_ids: list[str] = field(default_factory=list)
+    discarded_offer_ids: list[str] = field(default_factory=list)
+    skipped_offer_ids: list[str] = field(default_factory=list)
+    promoted_offer_ids: list[str] = field(default_factory=list)
+    last_update_id: int | None = None
+    errors: list[str] = field(default_factory=list)
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass
+class DailyRunReport:
+    dry_run: bool
+    use_ai: bool
+    telegram_enabled: bool
+    sync_report: TelegramSyncReport | None = None
+    collection_report: CollectionReport | None = None
+    notifications: list[TelegramNotificationResult] = field(default_factory=list)
+    zero_new_summary_sent: bool = False
+    telegram_errors: list[str] = field(default_factory=list)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "dry_run": self.dry_run,
+            "use_ai": self.use_ai,
+            "telegram_enabled": self.telegram_enabled,
+            "sync_report": self.sync_report.to_dict() if self.sync_report else None,
+            "collection_report": (
+                self.collection_report.to_dict() if self.collection_report else None
+            ),
+            "notifications": [n.to_dict() for n in self.notifications],
+            "zero_new_summary_sent": self.zero_new_summary_sent,
+            "telegram_errors": list(self.telegram_errors),
         }

@@ -21,6 +21,8 @@ def _isolate_offline_runtime(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("GEMINI_MODEL", raising=False)
     monkeypatch.delenv("GEMINI_FALLBACK_MODEL", raising=False)
     monkeypatch.delenv("CHROME_PATH", raising=False)
+    monkeypatch.delenv("TELEGRAM_BOT_TOKEN", raising=False)
+    monkeypatch.delenv("TELEGRAM_CHAT_ID", raising=False)
     monkeypatch.setattr(config_mod, "_windows_chrome_candidate_paths", lambda: [])
     monkeypatch.setattr(config_mod.shutil, "which", lambda _cmd: None)
 

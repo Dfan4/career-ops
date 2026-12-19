@@ -4,8 +4,10 @@ from __future__ import annotations
 
 from datetime import date, datetime, timezone
 import json
+import logging
 from pathlib import Path
 import re
+import time
 
 from career_ops.ai_advisor import GeminiOfferAdvisor, OfferAIAdvisor
 from career_ops.archive import archive_offer
@@ -17,12 +19,14 @@ from career_ops.collectors import (
     normalize_url,
 )
 from career_ops.config import (
+    TelegramSettings,
     WorkspacePaths,
     load_ai_settings,
     load_collectors_config,
     load_local_env,
     load_master_cv,
     load_profile,
+    load_telegram_settings,
     resolve_chrome_path,
     resolve_collectors_config_path,
     resolve_master_cv_path,
@@ -45,6 +49,8 @@ from career_ops.models import (
     QUEUE_STATUS_SKIPPED,
     REC_DISCARD,
     STATUS_DISCARDED,
+    STATUS_PENDING,
+    STATUS_SENT,
     AIAdvisoryReport,
     CandidateProfile,
     CandidateQueueRecord,
@@ -52,11 +58,14 @@ from career_ops.models import (
     CollectionReport,
     CollectorError,
     CollectorsConfig,
+    DailyRunReport,
     EvaluationResult,
     MarketReport,
     OfferInput,
     SeenOfferRecord,
     SkipResult,
+    TelegramNotificationResult,
+    TelegramSyncReport,
     TrackerRecord,
     TrackerStatus,
 )
@@ -67,12 +76,30 @@ from career_ops.scorer import (
     is_incomplete_description_result,
     score_offer,
 )
+from career_ops.telegram_bot import (
+    ACTION_APPLY,
+    ACTION_DISCARD,
+    ACTION_SKIP,
+    TelegramAPIError,
+    TelegramBotClient,
+    decode_callback_data,
+    escape_html,
+    extract_update_chat_id,
+    format_daily_zero_summary,
+    format_help_message,
+    format_status_message,
+    is_authorized_chat,
+    load_telegram_state,
+    save_telegram_state,
+)
 from career_ops.tracker import (
     get_tracker_status,
     load_tracker_rows,
     update_application as _tracker_update_application,
     upsert_evaluation,
 )
+
+logger = logging.getLogger(__name__)
 
 
 def evaluate_offer_text(
@@ -90,6 +117,7 @@ def evaluate_offer_text(
     ai_advisor: OfferAIAdvisor | None = None,
     pdf_exporter: PdfExporter | None = None,
     export_pdf: bool = True,
+    record_in_tracker: bool = True,
     now: datetime | None = None,
 ) -> EvaluationResult:
     """Evaluate raw offer text and optionally persist archive, hybrid AI insights, ATS CV (HTML/PDF), draft, and tracker."""
@@ -171,7 +199,8 @@ def evaluate_offer_text(
                 result.cv_pdf_warning = built_cv.pdf_warning
 
     result.draft_path = write_draft(result, paths.drafts_dir)
-    upsert_evaluation(result, paths.tracker_path, now=now)
+    if record_in_tracker:
+        upsert_evaluation(result, paths.tracker_path, now=now)
     return result
 
 
@@ -188,6 +217,7 @@ def evaluate_offer_file(
     ai_advisor: OfferAIAdvisor | None = None,
     pdf_exporter: PdfExporter | None = None,
     export_pdf: bool = True,
+    record_in_tracker: bool = True,
     now: datetime | None = None,
 ) -> EvaluationResult:
     """Evaluate a specific Markdown offer file (allows *.example.md when passed explicitly)."""
@@ -208,6 +238,7 @@ def evaluate_offer_file(
         ai_advisor=ai_advisor,
         pdf_exporter=pdf_exporter,
         export_pdf=export_pdf,
+        record_in_tracker=record_in_tracker,
         now=now,
     )
 
@@ -441,6 +472,22 @@ def get_candidate_queue(
     return [r for r in records if r.status == QUEUE_STATUS_QUEUED]
 
 
+def _sync_queue_record_artifacts(
+    rec: CandidateQueueRecord,
+    result: EvaluationResult,
+) -> None:
+    """Copy materialized artifact paths & AI observability metadata onto a CandidateQueueRecord."""
+    rec.archive_path = str(result.archive_path) if result.archive_path else ""
+    rec.draft_path = str(result.draft_path) if result.draft_path else ""
+    rec.cv_html_path = str(result.cv_html_path) if result.cv_html_path else ""
+    rec.cv_pdf_path = str(result.cv_pdf_path) if result.cv_pdf_path else ""
+    rec.cv_pdf_warning = str(result.cv_pdf_warning or "")
+    if result.ai_advisory is not None:
+        rec.ai_status = str(result.ai_advisory.status or "")
+        rec.ai_model = str(result.ai_advisory.model or "")
+        rec.ai_reason = str(result.ai_advisory.reason or "")
+
+
 def skip_offer(
     offer_id: str,
     *,
@@ -530,23 +577,70 @@ def skip_offer(
 
     paths.inbox_dir.mkdir(parents=True, exist_ok=True)
     inbox_file = paths.inbox_dir / f"{next_rec.offer_id}.md"
-    inbox_file.write_text(md_content, encoding="utf-8")
+    if not inbox_file.is_file():
+        inbox_file.write_text(md_content, encoding="utf-8")
 
-    promoted = evaluate_offer_file(
-        inbox_file,
-        base_dir=root,
-        profile=profile,
-        profile_path=profile_path,
-        master_cv_path=master_cv_path,
-        dry_run=False,
-        cv_budget=cv_budget,
-        use_ai=use_ai,
-        ai_advisor=ai_advisor,
-        pdf_exporter=pdf_exporter,
-        export_pdf=export_pdf,
-        now=now,
+    existing_draft = Path(next_rec.draft_path) if next_rec.draft_path else None
+    existing_html = Path(next_rec.cv_html_path) if next_rec.cv_html_path else None
+    existing_pdf = Path(next_rec.cv_pdf_path) if next_rec.cv_pdf_path else None
+    existing_archive = Path(next_rec.archive_path) if next_rec.archive_path else None
+
+    draft_ready = bool(existing_draft and existing_draft.is_file())
+    pdf_ready = bool(existing_pdf and existing_pdf.is_file())
+    html_ready = bool(existing_html and existing_html.is_file())
+    can_reuse_prematerialized = draft_ready and (
+        pdf_ready if export_pdf else (pdf_ready or html_ready)
     )
 
+    if can_reuse_prematerialized:
+        # Reuse pre-materialized draft + CV HTML/PDF directly without re-calling Gemini or Chrome
+        promoted = evaluate_offer_text(
+            md_content,
+            source_name=inbox_file.name,
+            base_dir=root,
+            profile=profile,
+            profile_path=profile_path,
+            dry_run=True,
+            cv_budget=cv_budget,
+            use_ai=False,
+            export_pdf=False,
+            now=now,
+        )
+        if existing_archive and existing_archive.is_file():
+            promoted.archive_path = existing_archive
+        else:
+            archive_path, _ = archive_offer(promoted.offer, paths.archive_dir, archived_at=now)
+            promoted.archive_path = archive_path
+        promoted.draft_path = existing_draft
+        promoted.cv_html_path = existing_html if html_ready else None
+        promoted.cv_pdf_path = existing_pdf if pdf_ready else None
+        promoted.cv_pdf_warning = next_rec.cv_pdf_warning or None
+        if next_rec.ai_status:
+            promoted.ai_advisory = AIAdvisoryReport(
+                status=next_rec.ai_status,
+                model=next_rec.ai_model,
+                reason=next_rec.ai_reason,
+            )
+        upsert_evaluation(promoted, paths.tracker_path, now=now)
+    else:
+        # On-demand materialization fallback (e.g. offer #7 beyond pre-materialized reserve)
+        inbox_file.write_text(md_content, encoding="utf-8")
+        promoted = evaluate_offer_file(
+            inbox_file,
+            base_dir=root,
+            profile=profile,
+            profile_path=profile_path,
+            master_cv_path=master_cv_path,
+            dry_run=False,
+            cv_budget=cv_budget,
+            use_ai=use_ai,
+            ai_advisor=ai_advisor,
+            pdf_exporter=pdf_exporter,
+            export_pdf=export_pdf,
+            now=now,
+        )
+
+    _sync_queue_record_artifacts(next_rec, promoted)
     next_rec.status = QUEUE_STATUS_PRESENTED
     next_rec.updated_at = ts
     save_candidates_queue(paths.candidates_queue_path, queue_records)
@@ -728,6 +822,7 @@ def collect_offers(
     dry_run: bool = False,
     evaluate: bool = False,
     top_k: int | None = None,
+    reserve_k: int = 0,
     min_score: int | None = None,
     collectors: list[BaseCollector] | None = None,
     cv_budget: CVPageBudget | None = None,
@@ -748,6 +843,9 @@ def collect_offers(
     effective_top_k = active_config.daily_top_k if top_k is None else top_k
     if effective_top_k < 1:
         raise ValueError("El parámetro --top-k debe ser un entero mayor o igual a 1.")
+    effective_reserve_k = int(reserve_k)
+    if effective_reserve_k < 0:
+        raise ValueError("El parámetro --reserve-k debe ser un entero mayor o igual a 0.")
     effective_min_score = (
         active_config.min_score if min_score is None else min_score
     )
@@ -830,6 +928,7 @@ def collect_offers(
     saved_paths: list[Path] = []
     evaluations: list[EvaluationResult] = []
     top_k_results: list[EvaluationResult] = []
+    reserve_results: list[EvaluationResult] = []
     seen_recorded_count = 0
     queued_count = 0
 
@@ -858,10 +957,16 @@ def collect_offers(
             min_score=effective_min_score,
         )
         preliminary_top_k = eligible_candidates[:effective_top_k]
+        preliminary_reserve = (
+            eligible_candidates[effective_top_k : effective_top_k + effective_reserve_k]
+            if effective_reserve_k > 0
+            else []
+        )
         queued_count = max(0, len(eligible_candidates) - len(preliminary_top_k))
 
         if dry_run:
             top_k_results = preliminary_top_k
+            reserve_results = preliminary_reserve
         else:
             ts = (now or datetime.now(timezone.utc)).isoformat(timespec="seconds")
             seen_records = [
@@ -901,10 +1006,33 @@ def collect_offers(
                     ai_advisor=ai_advisor,
                     pdf_exporter=pdf_exporter,
                     export_pdf=export_pdf,
+                    record_in_tracker=True,
                     now=now,
                 )
                 top_k_results.append(persisted)
                 persisted_by_id[oid] = persisted
+
+            # Pre-materialize reserve_k queued offers (draft + CV HTML + CV PDF) without adding to tracker
+            for res in preliminary_reserve:
+                oid = res.offer.offer_id
+                _, md_text, _ = by_offer_id[oid]
+                premat = evaluate_offer_text(
+                    md_text,
+                    source_name=f"{oid}.md",
+                    base_dir=root,
+                    profile=active_profile,
+                    master_cv_path=master_cv_path,
+                    dry_run=False,
+                    cv_budget=cv_budget,
+                    use_ai=use_ai,
+                    ai_advisor=ai_advisor,
+                    pdf_exporter=pdf_exporter,
+                    export_pdf=export_pdf,
+                    record_in_tracker=False,
+                    now=now,
+                )
+                reserve_results.append(premat)
+                persisted_by_id[oid] = premat
 
             if eligible_candidates:
                 existing_queue = load_candidates_queue(paths.candidates_queue_path)
@@ -915,7 +1043,7 @@ def collect_offers(
                     if oid in queue_by_id:
                         continue
                     _, md_text, norm_url = by_offer_id[oid]
-                    queue_by_id[oid] = CandidateQueueRecord(
+                    qrec = CandidateQueueRecord(
                         offer_id=oid,
                         status=(
                             QUEUE_STATUS_PRESENTED
@@ -936,6 +1064,10 @@ def collect_offers(
                         updated_at=ts,
                         raw_markdown=md_text,
                     )
+                    mat_res = persisted_by_id.get(oid)
+                    if mat_res is not None:
+                        _sync_queue_record_artifacts(qrec, mat_res)
+                    queue_by_id[oid] = qrec
                 save_candidates_queue(
                     paths.candidates_queue_path, list(queue_by_id.values())
                 )
@@ -960,12 +1092,625 @@ def collect_offers(
         duplicate_count=duplicate_count,
         new_offers_count=len(accepted),
         effective_top_k=effective_top_k,
+        effective_reserve_k=effective_reserve_k,
         effective_min_score=effective_min_score,
         saved_paths=saved_paths,
         collected_offers=[item[0] for item in accepted],
         errors=errors,
         evaluations=evaluations,
         top_k_results=top_k_results,
+        reserve_results=reserve_results,
         seen_recorded_count=seen_recorded_count,
         queued_count=queued_count,
+    )
+
+
+def _resolve_telegram_client(
+    root: Path,
+    *,
+    use_telegram: bool = True,
+    telegram_client: TelegramBotClient | None = None,
+    telegram_settings: TelegramSettings | None = None,
+) -> TelegramBotClient | None:
+    if not use_telegram:
+        return None
+    if telegram_client is not None:
+        return telegram_client if telegram_client.is_ready else None
+    settings = telegram_settings or load_telegram_settings(root, enabled=True)
+    if not settings.is_configured:
+        return None
+    return TelegramBotClient(settings)
+
+
+def notify_offers_telegram(
+    results: list[EvaluationResult],
+    *,
+    base_dir: Path | None = None,
+    telegram_client: TelegramBotClient | None = None,
+    telegram_settings: TelegramSettings | None = None,
+    origin: str = "daily",
+    promoted: bool = False,
+    now: datetime | None = None,
+) -> list[TelegramNotificationResult]:
+    """Idempotently notify materialized EvaluationResult items via Telegram (card + PDF)."""
+    if not results:
+        return []
+    root = (base_dir or Path.cwd()).resolve()
+    load_local_env(root)
+    paths = WorkspacePaths.from_base_dir(root)
+
+    client = _resolve_telegram_client(
+        root,
+        use_telegram=True,
+        telegram_client=telegram_client,
+        telegram_settings=telegram_settings,
+    )
+    if client is None:
+        return [
+            TelegramNotificationResult(
+                offer_id=res.offer.offer_id,
+                sent=False,
+                error="Telegram desactivado o sin credenciales configuradas.",
+            )
+            for res in results
+        ]
+
+    state = load_telegram_state(paths.telegram_state_path)
+    outcomes: list[TelegramNotificationResult] = []
+    for res in results:
+        outcomes.append(
+            client.notify_offer(
+                res,
+                state,
+                paths.telegram_state_path,
+                origin=origin,
+                promoted=promoted,
+                now=now,
+            )
+        )
+    return outcomes
+
+
+def _send_telegram_safe(
+    client: TelegramBotClient,
+    text: str,
+    errors: list[str],
+) -> None:
+    try:
+        client.send_message(text)
+    except TelegramAPIError as exc:
+        logger.warning("No se pudo enviar mensaje a Telegram: %s", exc)
+        errors.append(str(exc))
+
+
+def sync_telegram(
+    *,
+    base_dir: Path | None = None,
+    profile: CandidateProfile | None = None,
+    profile_path: Path | None = None,
+    master_cv_path: Path | None = None,
+    cv_budget: CVPageBudget | None = None,
+    use_ai: bool = True,
+    ai_advisor: OfferAIAdvisor | None = None,
+    pdf_exporter: PdfExporter | None = None,
+    export_pdf: bool = True,
+    telegram_client: TelegramBotClient | None = None,
+    telegram_settings: TelegramSettings | None = None,
+    watch: bool = False,
+    poll_interval: float = 2.0,
+    long_poll_timeout: int = 20,
+    max_iterations: int | None = None,
+    now: datetime | None = None,
+) -> TelegramSyncReport:
+    """Process pending Telegram button callbacks and commands (single pass or --watch loop)."""
+    root = (base_dir or Path.cwd()).resolve()
+    load_local_env(root)
+    paths = WorkspacePaths.from_base_dir(root)
+
+    client = _resolve_telegram_client(
+        root,
+        use_telegram=True,
+        telegram_client=telegram_client,
+        telegram_settings=telegram_settings,
+    )
+    if client is None:
+        return TelegramSyncReport(
+            enabled=False,
+            status="disabled",
+            errors=["Telegram desactivado o sin credenciales configuradas."],
+        )
+
+    state = load_telegram_state(paths.telegram_state_path)
+    report = TelegramSyncReport(
+        enabled=True,
+        status="ok",
+        last_update_id=state.last_update_id,
+    )
+
+    def _handle_callback(cb: dict) -> None:
+        cb_id = str(cb.get("id") or "").strip()
+        raw_data = str(cb.get("data") or "").strip()
+        msg_obj = cb.get("message")
+        raw_msg_id = msg_obj.get("message_id") if isinstance(msg_obj, dict) else None
+        message_id = int(raw_msg_id) if raw_msg_id is not None else None
+
+        decoded = decode_callback_data(raw_data, state=state)
+        if decoded is None:
+            if cb_id:
+                client.answer_callback_query(cb_id, text="Acción no reconocida o expirada.")
+            return
+
+        action, offer_id = decoded
+
+        if action == ACTION_APPLY:
+            today_iso = (now.date() if now else date.today()).isoformat()
+            try:
+                update_application(
+                    offer_id,
+                    estado=STATUS_SENT,
+                    fecha_envio=today_iso,
+                    base_dir=root,
+                )
+            except (KeyError, ValueError) as exc:
+                if cb_id:
+                    client.answer_callback_query(cb_id, text=str(exc))
+                return
+
+            report.processed_callbacks += 1
+            report.applied_offer_ids.append(offer_id)
+            if cb_id:
+                client.answer_callback_query(cb_id, text="Marcada como aplicada.")
+            if message_id is not None:
+                client.edit_message_reply_markup(message_id)
+            _send_telegram_safe(
+                client,
+                f"✅ <b>Aplicada:</b> <code>{escape_html(offer_id)}</code> marcada como enviada ({today_iso}).",
+                report.errors,
+            )
+            return
+
+        if action == ACTION_DISCARD:
+            try:
+                skip_res = skip_offer(
+                    offer_id,
+                    base_dir=root,
+                    profile=profile,
+                    profile_path=profile_path,
+                    master_cv_path=master_cv_path,
+                    cv_budget=cv_budget,
+                    use_ai=use_ai,
+                    ai_advisor=ai_advisor,
+                    pdf_exporter=pdf_exporter,
+                    export_pdf=export_pdf,
+                    now=now,
+                )
+            except ValueError as exc:
+                if cb_id:
+                    client.answer_callback_query(cb_id, text=str(exc))
+                if message_id is not None:
+                    client.edit_message_reply_markup(message_id)
+                return
+            except KeyError as exc:
+                if cb_id:
+                    client.answer_callback_query(cb_id, text=str(exc))
+                return
+
+            report.processed_callbacks += 1
+            report.discarded_offer_ids.append(offer_id)
+            toast = (
+                "Descartada. Promocionando siguiente oferta..."
+                if skip_res.promoted is not None
+                else "Descartada. La cola diaria está vacía."
+            )
+            if cb_id:
+                client.answer_callback_query(cb_id, text=toast)
+            if message_id is not None:
+                client.edit_message_reply_markup(message_id)
+
+            if skip_res.promoted is not None:
+                promoted_id = skip_res.promoted.offer.offer_id
+                report.promoted_offer_ids.append(promoted_id)
+                _send_telegram_safe(
+                    client,
+                    (
+                        f"❌ <b>Descartada:</b> <code>{escape_html(offer_id)}</code> marcada como descartada; "
+                        f"promocionada <code>{escape_html(promoted_id)}</code> "
+                        f"(quedan {skip_res.remaining_queued} en cola)."
+                    ),
+                    report.errors,
+                )
+                notif = client.notify_offer(
+                    skip_res.promoted,
+                    state,
+                    paths.telegram_state_path,
+                    origin="discard_promoted",
+                    promoted=True,
+                    now=now,
+                )
+                if notif.error:
+                    report.errors.append(notif.error)
+            else:
+                _send_telegram_safe(
+                    client,
+                    (
+                        f"❌ <b>Descartada:</b> <code>{escape_html(offer_id)}</code> marcada como descartada. "
+                        "La cola diaria está vacía."
+                    ),
+                    report.errors,
+                )
+            return
+
+        if action == ACTION_SKIP:
+            try:
+                skip_res = skip_offer(
+                    offer_id,
+                    base_dir=root,
+                    profile=profile,
+                    profile_path=profile_path,
+                    master_cv_path=master_cv_path,
+                    cv_budget=cv_budget,
+                    use_ai=use_ai,
+                    ai_advisor=ai_advisor,
+                    pdf_exporter=pdf_exporter,
+                    export_pdf=export_pdf,
+                    now=now,
+                )
+            except ValueError as exc:
+                if cb_id:
+                    client.answer_callback_query(cb_id, text=str(exc))
+                if message_id is not None:
+                    client.edit_message_reply_markup(message_id)
+                return
+            except KeyError as exc:
+                if cb_id:
+                    client.answer_callback_query(cb_id, text=str(exc))
+                return
+
+            report.processed_callbacks += 1
+            report.skipped_offer_ids.append(offer_id)
+            toast = (
+                "Saltada. Promocionando siguiente oferta..."
+                if skip_res.promoted is not None
+                else "Saltada. No quedan ofertas en cola."
+            )
+            if cb_id:
+                client.answer_callback_query(cb_id, text=toast)
+            if message_id is not None:
+                client.edit_message_reply_markup(message_id)
+
+            if skip_res.promoted is not None:
+                promoted_id = skip_res.promoted.offer.offer_id
+                report.promoted_offer_ids.append(promoted_id)
+                _send_telegram_safe(
+                    client,
+                    (
+                        f"⏭️ <b>Saltada:</b> <code>{escape_html(offer_id)}</code> descartada; "
+                        f"promocionada <code>{escape_html(promoted_id)}</code> "
+                        f"(quedan {skip_res.remaining_queued} en cola)."
+                    ),
+                    report.errors,
+                )
+                notif = client.notify_offer(
+                    skip_res.promoted,
+                    state,
+                    paths.telegram_state_path,
+                    origin="skip_promoted",
+                    promoted=True,
+                    now=now,
+                )
+                if notif.error:
+                    report.errors.append(notif.error)
+            else:
+                _send_telegram_safe(
+                    client,
+                    (
+                        f"⏭️ <b>Saltada:</b> <code>{escape_html(offer_id)}</code> descartada. "
+                        "No quedan más ofertas candidatas en cola."
+                    ),
+                    report.errors,
+                )
+
+    def _handle_command(message: dict) -> None:
+        raw_text = str(message.get("text") or "").strip()
+        if not raw_text.startswith("/"):
+            return
+        parts = raw_text.split(maxsplit=1)
+        cmd = parts[0].split("@", 1)[0].lower()
+        arg = parts[1].strip() if len(parts) > 1 else ""
+
+        if cmd in ("/help", "/start"):
+            _send_telegram_safe(client, format_help_message(), report.errors)
+            report.processed_commands += 1
+            return
+
+        if cmd == "/status":
+            st = get_status(
+                base_dir=root,
+                profile_path=profile_path,
+                reference_date=now.date() if now else None,
+            )
+            queued = get_candidate_queue(base_dir=root, include_all=False)
+            _send_telegram_safe(
+                client,
+                format_status_message(st, queued_count=len(queued)),
+                report.errors,
+            )
+            report.processed_commands += 1
+            return
+
+        if cmd == "/skip":
+            report.processed_commands += 1
+            if not arg:
+                pending_rows = [
+                    row.get("offer_id", "")
+                    for row in load_tracker_rows(paths.tracker_path)
+                    if (row.get("estado") or STATUS_PENDING) == STATUS_PENDING
+                    and row.get("offer_id")
+                ]
+                if pending_rows:
+                    listing = "\n".join(
+                        f"• <code>{escape_html(oid)}</code>" for oid in pending_rows[:5]
+                    )
+                    hint = (
+                        "Uso: <code>/skip &lt;offer_id&gt;</code>\n"
+                        f"Ofertas pendientes recientes:\n{listing}"
+                    )
+                else:
+                    hint = "Uso: <code>/skip &lt;offer_id&gt;</code> (no hay ofertas pendientes en el tracker)."
+                _send_telegram_safe(client, hint, report.errors)
+                return
+
+            try:
+                skip_res = skip_offer(
+                    arg,
+                    base_dir=root,
+                    profile=profile,
+                    profile_path=profile_path,
+                    master_cv_path=master_cv_path,
+                    cv_budget=cv_budget,
+                    use_ai=use_ai,
+                    ai_advisor=ai_advisor,
+                    pdf_exporter=pdf_exporter,
+                    export_pdf=export_pdf,
+                    now=now,
+                )
+            except (KeyError, ValueError) as exc:
+                _send_telegram_safe(client, f"⚠️ {escape_html(str(exc))}", report.errors)
+                return
+
+            report.skipped_offer_ids.append(arg)
+            if skip_res.promoted is not None:
+                promoted_id = skip_res.promoted.offer.offer_id
+                report.promoted_offer_ids.append(promoted_id)
+                _send_telegram_safe(
+                    client,
+                    (
+                        f"⏭️ <b>Saltada:</b> <code>{escape_html(arg)}</code> descartada; "
+                        f"promocionada <code>{escape_html(promoted_id)}</code> "
+                        f"(quedan {skip_res.remaining_queued} en cola)."
+                    ),
+                    report.errors,
+                )
+                notif = client.notify_offer(
+                    skip_res.promoted,
+                    state,
+                    paths.telegram_state_path,
+                    origin="skip_promoted",
+                    promoted=True,
+                    now=now,
+                )
+                if notif.error:
+                    report.errors.append(notif.error)
+            else:
+                _send_telegram_safe(
+                    client,
+                    (
+                        f"⏭️ <b>Saltada:</b> <code>{escape_html(arg)}</code> descartada. "
+                        "No quedan más ofertas candidatas en cola."
+                    ),
+                    report.errors,
+                )
+
+    def _run_pass() -> bool:
+        nonlocal state
+        state = load_telegram_state(paths.telegram_state_path)
+        offset = (state.last_update_id + 1) if state.last_update_id is not None else None
+        try:
+            updates = client.get_updates(
+                offset=offset,
+                timeout=long_poll_timeout if watch else 0,
+            )
+        except TelegramAPIError as exc:
+            logger.warning("Error consultando getUpdates de Telegram: %s", exc)
+            report.errors.append(str(exc))
+            report.status = "error"
+            return False
+
+        def _update_sort_key(item: dict) -> int:
+            try:
+                return int(item.get("update_id", -1))
+            except (TypeError, ValueError):
+                return -1
+
+        for update in sorted(updates, key=_update_sort_key):
+            raw_uid = update.get("update_id")
+            update_id: int | None = None
+            if raw_uid is not None:
+                try:
+                    update_id = int(raw_uid)
+                except (TypeError, ValueError):
+                    update_id = None
+
+            if (
+                update_id is not None
+                and state.last_update_id is not None
+                and update_id <= state.last_update_id
+            ):
+                continue
+
+            report.updates_fetched += 1
+            incoming_chat_id = extract_update_chat_id(update)
+            if not is_authorized_chat(incoming_chat_id, client.settings.chat_id):
+                logger.warning(
+                    "Ignorado evento de Telegram de chat_id no autorizado (allowlist estricta)."
+                )
+                report.ignored_unauthorized += 1
+            elif isinstance(update.get("callback_query"), dict):
+                _handle_callback(update["callback_query"])
+            elif isinstance(update.get("message"), dict):
+                _handle_command(update["message"])
+
+            if update_id is not None:
+                state.last_update_id = max(
+                    state.last_update_id if state.last_update_id is not None else -1,
+                    update_id,
+                )
+                save_telegram_state(paths.telegram_state_path, state)
+                report.last_update_id = state.last_update_id
+
+        return True
+
+    if not watch:
+        _run_pass()
+        return report
+
+    iteration = 0
+    try:
+        while True:
+            iteration += 1
+            ok = _run_pass()
+            if max_iterations is not None and iteration >= max_iterations:
+                break
+            if poll_interval > 0:
+                time.sleep(poll_interval if ok else max(poll_interval, 5.0))
+    except KeyboardInterrupt:
+        pass
+    return report
+
+
+def run_daily(
+    *,
+    source: str = "jobspy",
+    base_dir: Path | None = None,
+    collectors_config: CollectorsConfig | None = None,
+    collectors_config_path: Path | None = None,
+    profile: CandidateProfile | None = None,
+    profile_path: Path | None = None,
+    master_cv_path: Path | None = None,
+    dry_run: bool = False,
+    top_k: int | None = None,
+    reserve_k: int = 3,
+    min_score: int | None = None,
+    collectors: list[BaseCollector] | None = None,
+    cv_budget: CVPageBudget | None = None,
+    use_ai: bool = True,
+    ai_advisor: OfferAIAdvisor | None = None,
+    pdf_exporter: PdfExporter | None = None,
+    export_pdf: bool = True,
+    use_telegram: bool = True,
+    telegram_client: TelegramBotClient | None = None,
+    telegram_settings: TelegramSettings | None = None,
+    now: datetime | None = None,
+) -> DailyRunReport:
+    """Full daily pipeline: (1) Telegram sync, (2) collect + evaluate, (3) notify new Top-K or brief summary."""
+    root = (base_dir or Path.cwd()).resolve()
+    load_local_env(root)
+
+    client = _resolve_telegram_client(
+        root,
+        use_telegram=use_telegram,
+        telegram_client=telegram_client,
+        telegram_settings=telegram_settings,
+    )
+    telegram_active = bool(use_telegram and client is not None and client.is_ready)
+
+    sync_report: TelegramSyncReport | None = None
+    telegram_errors: list[str] = []
+
+    # Step 1: Process pending Telegram button clicks/commands (if enabled and not dry-run)
+    if telegram_active and not dry_run:
+        sync_report = sync_telegram(
+            base_dir=root,
+            profile=profile,
+            profile_path=profile_path,
+            master_cv_path=master_cv_path,
+            cv_budget=cv_budget,
+            use_ai=use_ai,
+            ai_advisor=ai_advisor,
+            pdf_exporter=pdf_exporter,
+            export_pdf=export_pdf,
+            telegram_client=client,
+            watch=False,
+            now=now,
+        )
+        telegram_errors.extend(sync_report.errors)
+
+    # Step 2: Run collect --source <source> --evaluate (never broken by Telegram failures)
+    collection_report = collect_offers(
+        source=source,
+        base_dir=root,
+        collectors_config=collectors_config,
+        collectors_config_path=collectors_config_path,
+        profile=profile,
+        profile_path=profile_path,
+        master_cv_path=master_cv_path,
+        dry_run=dry_run,
+        evaluate=True,
+        top_k=top_k,
+        reserve_k=reserve_k,
+        min_score=min_score,
+        collectors=collectors,
+        cv_budget=cv_budget,
+        use_ai=use_ai,
+        ai_advisor=ai_advisor,
+        pdf_exporter=pdf_exporter,
+        export_pdf=export_pdf,
+        now=now,
+    )
+
+    # Step 3: Notify only newly materialized offers (or brief summary if 0 new)
+    notifications: list[TelegramNotificationResult] = []
+    zero_new_summary_sent = False
+
+    if telegram_active and not dry_run and client is not None:
+        if collection_report.top_k_results:
+            notifications = notify_offers_telegram(
+                collection_report.top_k_results,
+                base_dir=root,
+                telegram_client=client,
+                origin="daily",
+                promoted=False,
+                now=now,
+            )
+            for item in notifications:
+                if item.error:
+                    telegram_errors.append(item.error)
+        else:
+            st = get_status(
+                base_dir=root,
+                profile_path=profile_path,
+                reference_date=now.date() if now else None,
+            )
+            queued = get_candidate_queue(base_dir=root, include_all=False)
+            summary_text = format_daily_zero_summary(
+                collection_report,
+                st,
+                queued_count=len(queued),
+            )
+            try:
+                client.send_message(summary_text)
+                zero_new_summary_sent = True
+            except TelegramAPIError as exc:
+                logger.warning("Error enviando resumen diario a Telegram: %s", exc)
+                telegram_errors.append(str(exc))
+
+    return DailyRunReport(
+        dry_run=dry_run,
+        use_ai=use_ai,
+        telegram_enabled=telegram_active,
+        sync_report=sync_report,
+        collection_report=collection_report,
+        notifications=notifications,
+        zero_new_summary_sent=zero_new_summary_sent,
+        telegram_errors=telegram_errors,
     )

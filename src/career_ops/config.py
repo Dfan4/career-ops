@@ -15,6 +15,7 @@ from career_ops.models import CandidateProfile, CollectorsConfig
 
 DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
 DEFAULT_GEMINI_TIMEOUT_MS = 30_000
+DEFAULT_TELEGRAM_TIMEOUT_SECONDS = 15.0
 
 
 @dataclass(frozen=True)
@@ -29,6 +30,23 @@ class AISettings:
 
 
 @dataclass(frozen=True)
+class TelegramSettings:
+    """Runtime settings for the Telegram bot (never exposes bot_token in repr)."""
+
+    bot_token: str | None = field(default=None, repr=False)
+    chat_id: str | None = None
+    enabled: bool = True
+
+    @property
+    def is_configured(self) -> bool:
+        return bool(
+            self.enabled
+            and (self.bot_token or "").strip()
+            and (self.chat_id or "").strip()
+        )
+
+
+@dataclass(frozen=True)
 class WorkspacePaths:
     base_dir: Path
     data_dir: Path
@@ -37,9 +55,11 @@ class WorkspacePaths:
     tracker_path: Path
     seen_offers_path: Path
     candidates_queue_path: Path
+    telegram_state_path: Path
     outputs_dir: Path
     drafts_dir: Path
     cv_dir: Path
+    logs_dir: Path
 
     @classmethod
     def from_base_dir(cls, base_dir: Path) -> "WorkspacePaths":
@@ -54,9 +74,11 @@ class WorkspacePaths:
             tracker_path=data_dir / "tracker" / "applications.csv",
             seen_offers_path=data_dir / "tracker" / "seen_offers.jsonl",
             candidates_queue_path=data_dir / "tracker" / "candidates_queue.jsonl",
+            telegram_state_path=data_dir / "tracker" / "telegram_state.json",
             outputs_dir=outputs_dir,
             drafts_dir=outputs_dir / "drafts",
             cv_dir=outputs_dir / "cv",
+            logs_dir=outputs_dir / "logs",
         )
 
 
@@ -202,6 +224,22 @@ def load_ai_settings(
         enabled=bool(use_ai),
         timeout_ms=max(1_000, int(timeout_ms)),
         fallback_model=raw_fallback or None,
+    )
+
+
+def load_telegram_settings(
+    base_dir: Path | None = None,
+    *,
+    enabled: bool = True,
+) -> TelegramSettings:
+    """Load Telegram Bot API settings from environment/.env without ever logging secrets."""
+    load_local_env(base_dir)
+    raw_token = (os.getenv("TELEGRAM_BOT_TOKEN") or "").strip()
+    raw_chat_id = (os.getenv("TELEGRAM_CHAT_ID") or "").strip()
+    return TelegramSettings(
+        bot_token=raw_token or None,
+        chat_id=raw_chat_id or None,
+        enabled=bool(enabled and raw_token and raw_chat_id),
     )
 
 
