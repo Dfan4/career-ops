@@ -284,7 +284,8 @@ def test_collect_evaluate_persists_only_top_k_and_records_all_in_seen_offers_jso
     ]
     archive_files = list((isolated_workspace / "data" / "archive").glob("*.md"))
     draft_files = list((isolated_workspace / "outputs" / "drafts").glob("*.md"))
-    cv_files = list((isolated_workspace / "outputs" / "cv").glob("*.html"))
+    cv_files = list((isolated_workspace / "outputs" / "cv" / "html").glob("*.html"))
+    assert list((isolated_workspace / "outputs" / "cv").glob("*.html")) == []
     tracker_rows = load_tracker_rows(
         isolated_workspace / "data" / "tracker" / "applications.csv"
     )
@@ -371,6 +372,7 @@ def test_top_k_strictly_respects_min_score_without_padding(isolated_workspace: P
     assert not (isolated_workspace / "data" / "tracker" / "seen_offers.jsonl").exists()
     assert list((isolated_workspace / "outputs" / "drafts").glob("*.md")) == []
     assert list((isolated_workspace / "outputs" / "cv").glob("*.html")) == []
+    assert not (isolated_workspace / "outputs" / "cv" / "html").exists()
 
 
 def test_cli_collect_command_dry_run_evaluate_and_partial_error_output(
@@ -726,7 +728,8 @@ def test_candidates_queue_and_skip_promotion_flow_until_exhausted(
 
     # Only the 3 presented offers are materialized initially
     assert len(list((isolated_workspace / "data" / "archive").glob("*.md"))) == 3
-    assert len(list((isolated_workspace / "outputs" / "cv").glob("*.html"))) == 3
+    assert len(list((isolated_workspace / "outputs" / "cv").glob("*.html"))) == 0
+    assert len(list((isolated_workspace / "outputs" / "cv" / "html").glob("*.html"))) == 3
     assert len(list((isolated_workspace / "outputs" / "drafts").glob("*.md"))) == 3
     assert len(load_tracker_rows(isolated_workspace / "data" / "tracker" / "applications.csv")) == 3
 

@@ -968,7 +968,8 @@ def test_run_daily_prematerializes_reserve_6_pdfs_notifies_top3_and_discard_reus
     # 6 PDFs, 6 HTMLs, 6 drafts generated; Gemini and Chrome/PdfExporter each called 6 times
     paths = WorkspacePaths.from_base_dir(isolated_workspace)
     assert len(list(paths.cv_dir.glob("*.pdf"))) == 6
-    assert len(list(paths.cv_dir.glob("*.html"))) == 6
+    assert len(list(paths.cv_dir.glob("*.html"))) == 0
+    assert len(list(paths.cv_html_dir.glob("*.html"))) == 6
     assert len(list(paths.drafts_dir.glob("*.md"))) == 6
     assert len(spy_ai.calls) == 6
     assert len(pdf_exporter.calls) == 6

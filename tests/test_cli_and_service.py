@@ -84,6 +84,7 @@ Idiomas: español e inglés B2.
     assert not (isolated_workspace / "data" / "tracker" / "applications.csv").exists()
     assert list((isolated_workspace / "outputs" / "drafts").glob("*.md")) == []
     assert list((isolated_workspace / "outputs" / "cv").glob("*.html")) == []
+    assert not (isolated_workspace / "outputs" / "cv" / "html").exists()
 
 
 def test_cli_end_to_end_evaluate_update_status_market(
@@ -107,13 +108,14 @@ modality: Híbrido
     eval_out = capsys.readouterr().out
     assert "Roche" in eval_out
 
-    # Verify archive, draft, CV HTML, and tracker created
+    # Verify archive, draft, CV HTML (in outputs/cv/html/), and tracker created
     archived = list((isolated_workspace / "data" / "archive").glob("*.md"))
     drafts = list((isolated_workspace / "outputs" / "drafts").glob("*.md"))
-    cvs = list((isolated_workspace / "outputs" / "cv").glob("*.html"))
+    cvs = list((isolated_workspace / "outputs" / "cv" / "html").glob("*.html"))
     assert len(archived) == 1
     assert len(drafts) == 1
     assert len(cvs) == 1
+    assert list((isolated_workspace / "outputs" / "cv").glob("*.html")) == []
     offer_id = archived[0].stem
 
     # 2. update via CLI & service

@@ -16,6 +16,7 @@ from career_ops.models import (
     CollectionReport,
     DailyRunReport,
     EvaluationResult,
+    RefreshCVsReport,
     SkipResult,
     TelegramSyncReport,
 )
@@ -26,6 +27,7 @@ from career_ops.service import (
     get_candidate_queue,
     get_market_report,
     get_status,
+    refresh_cvs,
     run_daily,
     skip_offer,
     sync_telegram,
@@ -278,6 +280,44 @@ def _format_daily_run_report(report: DailyRunReport) -> str:
         lines.append(f"Errores Telegram ({len(report.telegram_errors)}):")
         for err in report.telegram_errors:
             lines.append(f"  - {err}")
+    return "\n".join(lines)
+
+
+def _format_refresh_cvs_report(report: RefreshCVsReport) -> str:
+    mode_label = "pending (tracker + reserva)" if report.mode == "pending" else "offer-id"
+    lines = [
+        f"=== Regeneracion de CVs ({mode_label}) ===",
+        f"IA activa          : {'si' if report.use_ai else 'no (--no-ai)'}",
+        f"Objetivos          : {report.requested_count}",
+        f"CVs regenerados    : {report.regenerated_count} (PDFs generados: {report.pdf_generated_count})",
+        f"Omitidos sin fuente: {report.skipped_missing_archive_count}",
+    ]
+    if report.skipped_other_count:
+        lines.append(f"Omitidos otros     : {report.skipped_other_count}")
+
+    if not report.items:
+        lines.append("  (No hay ofertas objetivo para regenerar.)")
+        return "\n".join(lines)
+
+    for item in report.items:
+        if item.status == "regenerated":
+            pdf_info = (
+                f" | PDF: {item.cv_pdf_path}"
+                if item.cv_pdf_path
+                else (f" | PDF omitido: {item.cv_pdf_warning}" if item.cv_pdf_warning else "")
+            )
+            lines.append(
+                f"  - [OK] {item.offer_id} ({item.origin}) -> HTML: {item.cv_html_path}{pdf_info}"
+            )
+        elif item.status == "skipped_missing_archive":
+            lines.append(
+                f"  - [OMITIDO] {item.offer_id} ({item.origin}): "
+                f"{item.reason or 'archivo fuente no encontrado en data/archive/'}"
+            )
+        else:
+            lines.append(
+                f"  - [OMITIDO] {item.offer_id} ({item.origin}): {item.reason or item.status}"
+            )
     return "\n".join(lines)
 
 
@@ -571,6 +611,39 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Imprime el reporte diario completo en formato JSON.",
     )
 
+    # refresh-cvs
+    p_refresh = sub.add_parser(
+        "refresh-cvs",
+        help="Regenera unicamente el HTML y PDF de ofertas ya evaluadas leyendo master_cv.json y data/archive/.",
+    )
+    refresh_target_group = p_refresh.add_mutually_exclusive_group()
+    refresh_target_group.add_argument(
+        "--pending",
+        action="store_true",
+        help="Regenera CVs de candidaturas pendientes del tracker y ofertas pre-materializadas en cola (defecto).",
+    )
+    refresh_target_group.add_argument(
+        "--offer-id",
+        dest="offer_id",
+        default=None,
+        help="Regenera unicamente el CV de esa oferta concreta.",
+    )
+    p_refresh.add_argument(
+        "--no-ai",
+        dest="no_ai",
+        action="store_true",
+        help="Regenera en modo 100%% determinista sin llamar a Gemini API.",
+    )
+    p_refresh.add_argument("--base-dir", type=Path, default=None, help="Directorio raiz del workspace.")
+    p_refresh.add_argument("--profile", type=Path, default=None, help="Ruta a profile.json.")
+    p_refresh.add_argument("--master-cv", type=Path, default=None, help="Ruta a master_cv.json.")
+    p_refresh.add_argument(
+        "--json",
+        dest="output_json",
+        action="store_true",
+        help="Imprime el resumen de regeneracion en formato JSON.",
+    )
+
     return parser
 
 
@@ -775,6 +848,21 @@ def main(argv: list[str] | None = None) -> int:
                 print(json.dumps(daily_report.to_dict(), ensure_ascii=False, indent=2))
             else:
                 print(_format_daily_run_report(daily_report))
+            return 0
+
+        if args.command == "refresh-cvs":
+            refresh_report = refresh_cvs(
+                offer_id=args.offer_id,
+                pending=True if args.offer_id is None else False,
+                base_dir=args.base_dir,
+                profile_path=args.profile,
+                master_cv_path=args.master_cv,
+                use_ai=not args.no_ai,
+            )
+            if args.output_json:
+                print(json.dumps(refresh_report.to_dict(), ensure_ascii=False, indent=2))
+            else:
+                print(_format_refresh_cvs_report(refresh_report))
             return 0
 
     except (FileNotFoundError, KeyError, ValueError) as exc:

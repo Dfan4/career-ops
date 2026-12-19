@@ -460,7 +460,7 @@ def resolve_cv_stem_and_path(
     output_dir: Path | None = None,
     language: str | None = None,
 ) -> tuple[str, Path | None]:
-    """Resolve clean CV filename stem and path, idempotent per offer_id with collision handling."""
+    """Resolve clean CV filename stem and HTML path (outputs/cv/html/<stem>.html), idempotent per offer_id."""
     base_stem, title_words = build_clean_cv_stem(
         master_cv,
         company=result.offer.company,
@@ -471,6 +471,7 @@ def resolve_cv_stem_and_path(
     if output_dir is None:
         return base_stem, None
 
+    html_dir = output_dir / "html"
     target_offer_id = result.offer.offer_id
     candidates: list[str] = [base_stem]
     if len(title_words) >= 3:
@@ -478,23 +479,30 @@ def resolve_cv_stem_and_path(
         if third_stem not in candidates:
             candidates.append(third_stem)
 
+    def _matches_or_free(stem: str) -> Path | None:
+        candidate_path = html_dir / f"{stem}.html"
+        if candidate_path.exists():
+            existing_oid = _read_existing_cv_offer_id(candidate_path)
+            return candidate_path if existing_oid == target_offer_id else None
+        # Backward compatibility: avoid colliding with a legacy HTML in output_dir belonging to another offer_id
+        legacy_path = output_dir / f"{stem}.html"
+        if legacy_path.exists():
+            legacy_oid = _read_existing_cv_offer_id(legacy_path)
+            if legacy_oid is not None and legacy_oid != target_offer_id:
+                return None
+        return candidate_path
+
     for stem in candidates:
-        candidate_path = output_dir / f"{stem}.html"
-        if not candidate_path.exists():
-            return stem, candidate_path
-        existing_oid = _read_existing_cv_offer_id(candidate_path)
-        if existing_oid == target_offer_id:
-            return stem, candidate_path
+        resolved = _matches_or_free(stem)
+        if resolved is not None:
+            return stem, resolved
 
     counter = 2
     while True:
         numbered_stem = f"{base_stem}_{counter}"
-        candidate_path = output_dir / f"{numbered_stem}.html"
-        if not candidate_path.exists():
-            return numbered_stem, candidate_path
-        existing_oid = _read_existing_cv_offer_id(candidate_path)
-        if existing_oid == target_offer_id:
-            return numbered_stem, candidate_path
+        resolved = _matches_or_free(numbered_stem)
+        if resolved is not None:
+            return numbered_stem, resolved
         counter += 1
 
 _CV_LABELS: dict[str, dict[str, str]] = {
@@ -988,7 +996,8 @@ def build_tailored_cv(
     """Build a 1-page ATS HTML CV strictly from verified master_cv items (and optional PDF export).
 
     Returns None for discarded offers (recommendation == DESCARTAR).
-    Writes outputs/cv/<stem>.html (and sibling .pdf when pdf_exporter is provided) only when output_dir is given.
+    Writes outputs/cv/html/<stem>.html (and outputs/cv/<stem>.pdf when pdf_exporter is provided)
+    only when output_dir is given.
     """
     if result.recommendation == REC_DISCARD:
         return None
@@ -1041,6 +1050,7 @@ def build_tailored_cv(
 
     if output_dir is not None:
         output_dir.mkdir(parents=True, exist_ok=True)
+        (output_dir / "html").mkdir(parents=True, exist_ok=True)
 
     cv_stem, html_path = resolve_cv_stem_and_path(
         result,
@@ -1063,12 +1073,18 @@ def build_tailored_cv(
     pdf_path: Path | None = None
     pdf_warning: str | None = None
     if html_path is not None:
+        html_path.parent.mkdir(parents=True, exist_ok=True)
         html_path.write_text(html_content, encoding="utf-8")
         if pdf_exporter is not None:
+            pdf_target = (
+                output_dir / f"{cv_stem}.pdf"
+                if output_dir is not None
+                else html_path.with_suffix(".pdf")
+            )
             try:
                 pdf_path = export_cv_to_pdf(
                     html_path,
-                    html_path.with_suffix(".pdf"),
+                    pdf_target,
                     exporter=pdf_exporter,
                 )
             except (ChromePdfExportError, OSError, FileNotFoundError, RuntimeError) as exc:

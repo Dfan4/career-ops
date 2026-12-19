@@ -742,3 +742,53 @@ class DailyRunReport:
             "zero_new_summary_sent": self.zero_new_summary_sent,
             "telegram_errors": list(self.telegram_errors),
         }
+
+
+@dataclass
+class RefreshCVItem:
+    offer_id: str
+    origin: str  # "tracker" | "reserve" | "explicit"
+    status: str  # "regenerated" | "skipped_missing_archive" | "skipped_discarded"
+    cv_html_path: Path | None = None
+    cv_pdf_path: Path | None = None
+    cv_pdf_warning: str | None = None
+    ai_status: str = ""
+    ai_model: str = ""
+    reason: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "offer_id": self.offer_id,
+            "origin": self.origin,
+            "status": self.status,
+            "cv_html_path": str(self.cv_html_path) if self.cv_html_path else None,
+            "cv_pdf_path": str(self.cv_pdf_path) if self.cv_pdf_path else None,
+            "cv_pdf_warning": self.cv_pdf_warning,
+            "ai_status": self.ai_status,
+            "ai_model": self.ai_model,
+            "reason": self.reason,
+        }
+
+
+@dataclass
+class RefreshCVsReport:
+    mode: str  # "pending" | "offer_id"
+    use_ai: bool
+    requested_count: int = 0
+    regenerated_count: int = 0
+    pdf_generated_count: int = 0
+    skipped_missing_archive_count: int = 0
+    skipped_other_count: int = 0
+    items: list[RefreshCVItem] = field(default_factory=list)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "mode": self.mode,
+            "use_ai": self.use_ai,
+            "requested_count": self.requested_count,
+            "regenerated_count": self.regenerated_count,
+            "pdf_generated_count": self.pdf_generated_count,
+            "skipped_missing_archive_count": self.skipped_missing_archive_count,
+            "skipped_other_count": self.skipped_other_count,
+            "items": [item.to_dict() for item in self.items],
+        }

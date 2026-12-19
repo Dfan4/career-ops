@@ -61,6 +61,10 @@ class WorkspacePaths:
     cv_dir: Path
     logs_dir: Path
 
+    @property
+    def cv_html_dir(self) -> Path:
+        return self.cv_dir / "html"
+
     @classmethod
     def from_base_dir(cls, base_dir: Path) -> "WorkspacePaths":
         root = base_dir.resolve()

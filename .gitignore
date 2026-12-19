@@ -27,6 +27,7 @@ outputs/*
 !outputs/cv/
 outputs/drafts/*
 outputs/cv/*
+outputs/cv/html/
 outputs/logs/
 
 # Permitir explícitamente plantillas ficticias y marcadores de estructura

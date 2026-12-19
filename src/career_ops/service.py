@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import date, datetime, timezone
 import json
 import logging
@@ -61,7 +62,10 @@ from career_ops.models import (
     DailyRunReport,
     EvaluationResult,
     MarketReport,
+    OfferData,
     OfferInput,
+    RefreshCVItem,
+    RefreshCVsReport,
     SeenOfferRecord,
     SkipResult,
     TelegramNotificationResult,
@@ -1714,3 +1718,285 @@ def run_daily(
         zero_new_summary_sent=zero_new_summary_sent,
         telegram_errors=telegram_errors,
     )
+
+
+_ARCHIVE_COMMENT_LINE_RE = re.compile(
+    r"^\s*<!--\s*([a-zA-Z0-9_]+)\s*:\s*(.*?)\s*-->\s*$"
+)
+_ARCHIVE_BANNER_PREFIX = "<!-- career-ops frozen archive:"
+
+
+def _read_archived_offer(archive_path: Path, target_offer_id: str) -> OfferData:
+    """Read an archived Markdown offer, stripping the frozen header comment block."""
+    raw_content = archive_path.read_text(encoding="utf-8")
+    lines = raw_content.splitlines(keepends=True)
+
+    meta_comments: dict[str, str] = {}
+    body_start_idx = 0
+    if lines and lines[0].lstrip().startswith(_ARCHIVE_BANNER_PREFIX):
+        idx = 1
+        while idx < len(lines):
+            stripped = lines[idx].strip()
+            if stripped.startswith("<!--") and stripped.endswith("-->"):
+                match = _ARCHIVE_COMMENT_LINE_RE.match(stripped)
+                if match:
+                    key = match.group(1).strip().lower()
+                    val = match.group(2).strip()
+                    if val:
+                        meta_comments[key] = val
+                idx += 1
+                continue
+            if stripped == "":
+                idx += 1
+            break
+        body_start_idx = idx
+
+    restored_raw = "".join(lines[body_start_idx:])
+    source_name = meta_comments.get("source") or archive_path.name
+    parsed = parse_offer(
+        OfferInput(
+            raw_text=restored_raw,
+            source_name=source_name,
+        )
+    )
+    overrides: dict[str, str] = {}
+    for field_name in ("title", "company", "location", "url"):
+        if not getattr(parsed, field_name) and meta_comments.get(field_name):
+            overrides[field_name] = meta_comments[field_name]
+    if overrides:
+        parsed = parse_offer(
+            OfferInput(
+                raw_text=restored_raw,
+                source_name=source_name,
+                metadata_overrides=overrides,
+            )
+        )
+
+    if parsed.offer_id != target_offer_id:
+        parsed = replace(parsed, offer_id=target_offer_id)
+    return parsed
+
+
+def _resolve_archive_file(
+    paths: WorkspacePaths,
+    offer_id: str,
+    archive_hint: str = "",
+) -> Path | None:
+    canonical = paths.archive_dir / f"{offer_id}.md"
+    if canonical.is_file():
+        return canonical
+    cleaned_hint = (archive_hint or "").strip()
+    if cleaned_hint:
+        hint_path = Path(cleaned_hint)
+        if hint_path.is_file():
+            return hint_path
+        if not hint_path.is_absolute():
+            rel_candidate = paths.base_dir / hint_path
+            if rel_candidate.is_file():
+                return rel_candidate
+    return None
+
+
+def refresh_cvs(
+    *,
+    offer_id: str | None = None,
+    pending: bool = True,
+    base_dir: Path | None = None,
+    profile: CandidateProfile | None = None,
+    profile_path: Path | None = None,
+    master_cv_path: Path | None = None,
+    cv_budget: CVPageBudget | None = None,
+    use_ai: bool = True,
+    ai_advisor: OfferAIAdvisor | None = None,
+    pdf_exporter: PdfExporter | None = None,
+    export_pdf: bool = True,
+) -> RefreshCVsReport:
+    """Regenerate only the HTML and PDF CVs for already-evaluated offers from master_cv.json and data/archive/.
+
+    Strictly read-only with respect to scraping, tracker rows/states/scores, drafts, archive, and Telegram.
+    """
+    root = (base_dir or Path.cwd()).resolve()
+    load_local_env(root)
+    paths = WorkspacePaths.from_base_dir(root)
+
+    active_profile = profile or load_profile(
+        resolve_profile_path(root, explicit_path=profile_path)
+    )
+    resolved_cv_path = resolve_master_cv_path(root, explicit_path=master_cv_path)
+    if resolved_cv_path is None:
+        raise FileNotFoundError(
+            f"No se encontró master_cv.json ni master_cv.example.json en '{paths.data_dir}'."
+        )
+    master_cv = load_master_cv(resolved_cv_path)
+
+    tracker_rows = load_tracker_rows(paths.tracker_path)
+    queue_records = load_candidates_queue(paths.candidates_queue_path)
+
+    targets: list[tuple[str, str, str]] = []
+    if offer_id is not None:
+        cleaned_id = offer_id.strip()
+        if not cleaned_id:
+            raise ValueError("El parámetro --offer-id no puede estar vacío.")
+        mode = "offer_id"
+        archive_hint = ""
+        for row in tracker_rows:
+            if (row.get("offer_id") or "").strip() == cleaned_id:
+                archive_hint = (row.get("archive_path") or "").strip()
+                break
+        if not archive_hint:
+            for qrec in queue_records:
+                if (qrec.offer_id or "").strip() == cleaned_id:
+                    archive_hint = (qrec.archive_path or "").strip()
+                    break
+        targets.append((cleaned_id, "explicit", archive_hint))
+    else:
+        if not pending:
+            raise ValueError("Debes usar --pending o especificar --offer-id <id>.")
+        mode = "pending"
+        seen_ids: set[str] = set()
+        for row in tracker_rows:
+            oid = (row.get("offer_id") or "").strip()
+            if not oid or oid in seen_ids:
+                continue
+            estado = (row.get("estado") or STATUS_PENDING).strip().lower()
+            if estado != STATUS_PENDING:
+                continue
+            if (row.get("recommendation") or "").strip() == REC_DISCARD:
+                continue
+            seen_ids.add(oid)
+            targets.append((oid, "tracker", (row.get("archive_path") or "").strip()))
+
+        for qrec in queue_records:
+            oid = (qrec.offer_id or "").strip()
+            if not oid or oid in seen_ids:
+                continue
+            if qrec.status != QUEUE_STATUS_QUEUED:
+                continue
+            is_prematerialized = bool(
+                qrec.cv_html_path
+                or qrec.cv_pdf_path
+                or qrec.draft_path
+                or qrec.archive_path
+            )
+            if not is_prematerialized:
+                continue
+            if (qrec.recommendation or "").strip() == REC_DISCARD:
+                continue
+            seen_ids.add(oid)
+            targets.append((oid, "reserve", (qrec.archive_path or "").strip()))
+
+    active_advisor: OfferAIAdvisor | None = ai_advisor
+    active_pdf_exporter: PdfExporter | None = None
+    if export_pdf:
+        active_pdf_exporter = (
+            pdf_exporter
+            if pdf_exporter is not None
+            else ChromePdfExporter(resolve_chrome_path(root))
+        )
+
+    report = RefreshCVsReport(
+        mode=mode,
+        use_ai=bool(use_ai),
+        requested_count=len(targets),
+    )
+
+    for target_oid, origin, archive_hint in targets:
+        archive_file = _resolve_archive_file(paths, target_oid, archive_hint)
+        if archive_file is None:
+            report.skipped_missing_archive_count += 1
+            report.items.append(
+                RefreshCVItem(
+                    offer_id=target_oid,
+                    origin=origin,
+                    status="skipped_missing_archive",
+                    reason=f"Archivo fuente no encontrado en '{paths.archive_dir / f'{target_oid}.md'}'.",
+                )
+            )
+            continue
+
+        offer = _read_archived_offer(archive_file, target_oid)
+        result = score_offer(offer, active_profile)
+        result.archive_path = archive_file
+
+        if result.recommendation == REC_DISCARD:
+            report.skipped_other_count += 1
+            report.items.append(
+                RefreshCVItem(
+                    offer_id=target_oid,
+                    origin=origin,
+                    status="skipped_discarded",
+                    reason="Oferta descartada (DESCARTAR); no requiere CV.",
+                )
+            )
+            continue
+
+        selected_achievements = select_verified_achievements_for_offer(
+            result,
+            master_cv,
+            budget=cv_budget,
+        )
+
+        summary_override: str | None = None
+        bullet_overrides: dict[str, str] | None = None
+        ai_status = AI_STATUS_DISABLED
+        ai_model = ""
+        if not use_ai:
+            result.ai_advisory = AIAdvisoryReport(
+                status=AI_STATUS_DISABLED,
+                model="",
+                reason="Capa IA desactivada (--no-ai).",
+            )
+        else:
+            if active_advisor is None:
+                active_advisor = GeminiOfferAdvisor(load_ai_settings(root, use_ai=True))
+            advisory = active_advisor.advise(
+                result,
+                master_cv,
+                selected_achievements,
+                profile=active_profile,
+            )
+            result.ai_advisory = advisory
+            ai_status = advisory.status
+            ai_model = advisory.model
+            if advisory.status == AI_STATUS_OK:
+                summary_override = advisory.tailored_cv_summary
+                bullet_overrides = advisory.tailored_bullets or None
+
+        built_cv = build_tailored_cv(
+            result,
+            master_cv,
+            budget=cv_budget,
+            output_dir=paths.cv_dir,
+            summary_override=summary_override,
+            bullet_overrides=bullet_overrides,
+            pdf_exporter=active_pdf_exporter,
+        )
+        if built_cv is None:
+            report.skipped_other_count += 1
+            report.items.append(
+                RefreshCVItem(
+                    offer_id=target_oid,
+                    origin=origin,
+                    status="skipped_discarded",
+                    reason="CV no generado para oferta descartada.",
+                )
+            )
+            continue
+
+        report.regenerated_count += 1
+        if built_cv.pdf_path is not None:
+            report.pdf_generated_count += 1
+        report.items.append(
+            RefreshCVItem(
+                offer_id=target_oid,
+                origin=origin,
+                status="regenerated",
+                cv_html_path=built_cv.html_path,
+                cv_pdf_path=built_cv.pdf_path,
+                cv_pdf_warning=built_cv.pdf_warning,
+                ai_status=ai_status,
+                ai_model=ai_model,
+            )
+        )
+
+    return report

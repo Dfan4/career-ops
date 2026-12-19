@@ -180,8 +180,11 @@ def test_service_generates_sibling_pdf_and_persists_backward_compatible_tracker_
     assert res.cv_html_path is not None and res.cv_html_path.is_file()
     assert res.cv_pdf_path is not None and res.cv_pdf_path.is_file()
     assert res.cv_pdf_warning is None
-    assert res.cv_pdf_path == res.cv_html_path.with_suffix(".pdf")
+    assert res.cv_html_path.parent == isolated_workspace / "outputs" / "cv" / "html"
+    assert res.cv_pdf_path.parent == isolated_workspace / "outputs" / "cv"
+    assert res.cv_pdf_path.stem == res.cv_html_path.stem
     assert res.cv_pdf_path.name == "Alex_Navarro_CV_Santander_Risk_Data.pdf"
+    assert list((isolated_workspace / "outputs" / "cv").glob("*.html")) == []
 
     # Verify print CSS rules for clean 1-page A4 output
     html = res.cv_html_path.read_text(encoding="utf-8")

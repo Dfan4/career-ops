@@ -61,6 +61,8 @@ controles internos, KRIs, gestión de riesgos y reporting.
     assert built is not None
     assert built.html_path is not None
     assert built.html_path.is_file()
+    assert built.html_path.parent == tmp_path / "cv" / "html"
+    assert list((tmp_path / "cv").glob("*.html")) == []
     assert built.total_bullets <= budget.max_total_bullets
     assert built.total_chars <= budget.max_total_chars
     assert "Risk" in built.headline
@@ -260,6 +262,8 @@ Idiomas: español e inglés fluido.
 
     assert res.cv_html_path is not None
     assert res.cv_html_path.is_file()
+    assert res.cv_html_path.parent == isolated_workspace / "outputs" / "cv" / "html"
+    assert list((isolated_workspace / "outputs" / "cv").glob("*.html")) == []
     expected_stem = "Inigo_Pena_CV_Banco_Espanol_De_Credito_Risk_Data"
     assert res.cv_html_path.name == f"{expected_stem}.html"
     assert re.fullmatch(r"[A-Za-z0-9_]+\.html", res.cv_html_path.name)
@@ -342,7 +346,8 @@ def test_cv_filename_idempotency_and_collision_resolution_for_same_company(
     # Re-building the same offer_id is strictly idempotent (overwrites same file, no _2)
     built_1b = build_tailored_cv(res_1, sample_master_cv, output_dir=cv_dir)
     assert built_1b is not None and built_1b.html_path == built_1a.html_path
-    assert len(list(cv_dir.glob("*.html"))) == 1
+    assert list(cv_dir.glob("*.html")) == []
+    assert len(list((cv_dir / "html").glob("*.html"))) == 1
 
     # Different offer_id with same company + first 2 words -> appends 3rd word of title
     built_2a = build_tailored_cv(res_2, sample_master_cv, output_dir=cv_dir)
@@ -360,7 +365,8 @@ def test_cv_filename_idempotency_and_collision_resolution_for_same_company(
     assert built_3.html_path.name == "Alex_Navarro_CV_Santander_Risk_Data_2.html"
     assert f"<title>{built_3.html_path.stem}</title>" in built_3.html_content
 
-    assert len(list(cv_dir.glob("*.html"))) == 3
+    assert list(cv_dir.glob("*.html")) == []
+    assert len(list((cv_dir / "html").glob("*.html"))) == 3
 
 
 def test_no_hardcoded_pii_in_src() -> None:
