@@ -46,6 +46,10 @@ CODE_TO_ACTION: dict[str, str] = {v: k for k, v in ACTION_TO_CODE.items()}
 
 _BOT_URL_TOKEN_RE = re.compile(r"bot\d+:[A-Za-z0-9_-]{6,}", re.IGNORECASE)
 _RAW_BOT_TOKEN_RE = re.compile(r"\b\d{6,}:[A-Za-z0-9_-]{20,}\b")
+_CV_COMMAND_HEADER_RE = re.compile(
+    r"^/cv(?:@[A-Za-z0-9_]+)?(?:\s+(.*))?$",
+    re.IGNORECASE,
+)
 
 
 def redact_telegram_token(text: str, bot_token: str | None = None) -> str:
@@ -348,6 +352,59 @@ def format_pdf_caption(result: EvaluationResult) -> str:
     return escape_html(_truncate(raw, MAX_CAPTION_LENGTH - 32))
 
 
+def parse_manual_cv_command(raw_text: str) -> tuple[str, str, str] | None:
+    """Parse `/cv Empresa | Puesto` on line 1 followed by offer description below.
+
+    Returns (company, title, description) or None on any missing/invalid segment.
+    """
+    cleaned = str(raw_text or "").strip()
+    if not cleaned:
+        return None
+    lines = cleaned.splitlines()
+    if len(lines) < 2:
+        return None
+
+    match = _CV_COMMAND_HEADER_RE.match(lines[0].strip())
+    if not match or not match.group(1):
+        return None
+
+    header = match.group(1).strip()
+    if "|" not in header:
+        return None
+
+    raw_company, raw_title = header.split("|", 1)
+    company = " ".join(raw_company.split()).strip()
+    title = " ".join(raw_title.split()).strip()
+    if not company or not title:
+        return None
+
+    description = "\n".join(lines[1:]).strip()
+    if not description:
+        return None
+
+    return company, title, description
+
+
+def format_cv_usage_message() -> str:
+    """Format short usage instructions when /cv arguments are invalid or incomplete."""
+    return "\n".join(
+        [
+            "⚠️ <b>Formato incorrecto para /cv.</b>",
+            "Usa este formato:",
+            "<code>/cv Empresa | Puesto</code>",
+            "<code>&lt;descripción y requisitos de la oferta en las líneas siguientes&gt;</code>",
+        ]
+    )
+
+
+def format_manual_cv_caption(company: str, title: str) -> str:
+    """Format a concise HTML-escaped caption for manual /cv sendDocument (<= 1024 chars)."""
+    clean_company = company.strip() or "Empresa"
+    clean_title = title.strip() or "Puesto"
+    raw = f"CV ATS — {clean_title} @ {clean_company}"
+    return escape_html(_truncate(raw, MAX_CAPTION_LENGTH - 32))
+
+
 def format_daily_zero_summary(
     report: CollectionReport,
     status: TrackerStatus,
@@ -397,6 +454,7 @@ def format_help_message() -> str:
             "🤖 <b>Comandos career-ops</b>",
             "• <code>/status</code> — Resumen del tracker, cupo semanal y cola.",
             "• <code>/skip &lt;offer_id&gt;</code> — Descarta la oferta y promociona la siguiente en cola.",
+            "• <code>/cv Empresa | Puesto</code> (seguido de la descripción en nueva línea) — Genera y envía un CV PDF a medida sin tocar la cola diaria.",
             "• <code>/help</code> — Muestra esta ayuda.",
             "",
             "También puedes usar los botones de cada oferta: ✅ Aplicada, ⏭️ Saltar y ❌ Descartar.",

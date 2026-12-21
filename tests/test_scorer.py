@@ -401,6 +401,9 @@ Equipo internacional de datos con impacto directo en negocio y formación contin
         "Product Manager - BI",
         "Sr. Data Analyst",
         "Lead BI Analyst",
+        "Data & Machine Learning Team Leader",
+        "Líder de Datos y Analítica",
+        "Team Líder Data & BI",
         "Staff Risk Analytics Analyst",
         "Principal Data Analyst",
         "Head of Data & BI",
@@ -445,6 +448,41 @@ Idiomas: español e inglés B2/C1.
     assert res.breakdown.experience_score == 15
     assert res.score >= 85
     assert res.recommendation == REC_APPLY_NOW
+
+
+def test_seniority_title_word_boundaries_allow_leadership_and_body_mentions(
+    sample_profile: CandidateProfile,
+) -> None:
+    raw_leadership = """---
+title: Data & AI Leadership Graduate
+company: Santander
+location: Madrid
+modality: Híbrido
+---
+Programa graduate en Madrid (modelo híbrido) para perfiles junior con 0-2 años de experiencia.
+Requisitos técnicos: SQL, Python, Power BI, Excel avanzado, ETL y automatización.
+Idiomas: español e inglés B2/C1.
+"""
+    res_leadership = _eval(raw_leadership, sample_profile)
+    assert res_leadership.red_flags == []
+    assert res_leadership.breakdown.experience_score == 15
+    assert res_leadership.recommendation == REC_APPLY_NOW
+
+    raw_body_mentions = """---
+title: Junior Data Analyst
+company: IKEA
+location: Madrid
+modality: Híbrido
+---
+Buscamos Junior Data Analyst en Madrid (híbrido) con 0-2 años de experiencia.
+Reportarás directamente al Data & Machine Learning Team Leader, al Líder de Analítica y al BI Manager.
+Requisitos técnicos: SQL, Python, Power BI, Excel avanzado, ETL y reporting de KPIs.
+Idiomas: español e inglés B2/C1.
+"""
+    res_body = _eval(raw_body_mentions, sample_profile)
+    assert res_body.red_flags == []
+    assert res_body.breakdown.experience_score == 15
+    assert res_body.recommendation == REC_APPLY_NOW
 
 
 @pytest.mark.parametrize(

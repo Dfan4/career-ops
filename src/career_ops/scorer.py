@@ -376,6 +376,8 @@ _SENIOR_TITLE_SIGNALS: tuple[str, ...] = (
     "senior",
     "sr",
     "lead",
+    "leader",
+    "lider",
     "staff",
     "principal",
     "head of",

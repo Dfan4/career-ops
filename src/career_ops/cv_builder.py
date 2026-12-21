@@ -950,9 +950,10 @@ def select_verified_achievements_for_offer(
     master_cv: dict[str, Any],
     *,
     budget: CVPageBudget | None = None,
+    allow_discarded: bool = False,
 ) -> list[dict[str, Any]]:
     """Return flat list of verified achievements selected deterministically within CVPageBudget."""
-    if result.recommendation == REC_DISCARD:
+    if not allow_discarded and result.recommendation == REC_DISCARD:
         return []
 
     active_budget = budget or CVPageBudget()
@@ -992,14 +993,15 @@ def build_tailored_cv(
     summary_override: str | None = None,
     bullet_overrides: dict[str, str] | None = None,
     pdf_exporter: PdfExporter | None = None,
+    allow_discarded: bool = False,
 ) -> BuiltCV | None:
     """Build a 1-page ATS HTML CV strictly from verified master_cv items (and optional PDF export).
 
-    Returns None for discarded offers (recommendation == DESCARTAR).
+    Returns None for discarded offers (recommendation == DESCARTAR) unless allow_discarded=True.
     Writes outputs/cv/html/<stem>.html (and outputs/cv/<stem>.pdf when pdf_exporter is provided)
     only when output_dir is given.
     """
-    if result.recommendation == REC_DISCARD:
+    if not allow_discarded and result.recommendation == REC_DISCARD:
         return None
 
     active_budget = budget or CVPageBudget()

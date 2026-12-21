@@ -15,8 +15,14 @@ import requests
 from career_ops.ai_advisor import OfferAIAdvisor
 from career_ops.cli import main as cli_main
 from career_ops.collectors.base import BaseCollector
-from career_ops.config import TelegramSettings, WorkspacePaths, load_telegram_settings
-from career_ops.cv_builder import PdfExporter
+from career_ops.config import (
+    TelegramSettings,
+    WorkspacePaths,
+    load_master_cv,
+    load_telegram_settings,
+    resolve_master_cv_path,
+)
+from career_ops.cv_builder import PdfExporter, build_clean_cv_stem
 from career_ops.models import (
     AI_STATUS_DISABLED,
     AI_STATUS_OK,
@@ -33,7 +39,9 @@ from career_ops.models import (
 from career_ops.service import (
     collect_offers,
     evaluate_offer_text,
+    generate_manual_cv,
     load_candidates_queue,
+    load_seen_offers,
     notify_offers_telegram,
     run_daily,
     sync_telegram,
@@ -50,8 +58,11 @@ from career_ops.telegram_bot import (
     build_offer_inline_keyboard,
     decode_callback_data,
     encode_callback_data,
+    format_help_message,
+    format_manual_cv_caption,
     format_offer_message,
     load_telegram_state,
+    parse_manual_cv_command,
     redact_telegram_token,
     save_telegram_state,
 )
@@ -1187,4 +1198,302 @@ def test_reserve_exhaustion_with_7_offers_materializes_7th_on_demand_and_handles
         c["payload"]["text"] for c in transport_7th.calls if c["method"] == "sendMessage"
     ]
     assert any("cola diaria está vacía" in t.lower() for t in sent_texts)
+
+
+def test_parse_manual_cv_command_and_help_documents_cv() -> None:
+    assert parse_manual_cv_command(
+        "/cv Iberdrola | Risk Data Analyst\n\nRequisitos: SQL, Python, Power BI."
+    ) == ("Iberdrola", "Risk Data Analyst", "Requisitos: SQL, Python, Power BI.")
+    assert parse_manual_cv_command(
+        "/cv@career_ops_bot IKEA | Junior Data Analyst\nSQL y Python en Madrid."
+    ) == ("IKEA", "Junior Data Analyst", "SQL y Python en Madrid.")
+
+    for bad_input in (
+        "/cv",
+        "/cv IKEA",
+        "/cv IKEA | Data Analyst",
+        "/cv IKEA | Data Analyst\n   \n  ",
+        "/cv  | Data Analyst\nDescripción válida",
+        "/cv IKEA |  \nDescripción válida",
+        "/cv\nIKEA | Data Analyst\nDescripción válida",
+    ):
+        assert parse_manual_cv_command(bad_input) is None
+
+    help_text = format_help_message()
+    assert "/cv" in help_text
+    assert "Empresa | Puesto" in help_text
+
+
+def test_telegram_cv_command_fail_fast_never_calls_ai_or_generates_files(
+    isolated_workspace: Path,
+) -> None:
+    transport = _FakeTelegramTransport(
+        updates=[
+            {
+                "update_id": 401,
+                "message": {"chat": {"id": 987654321}, "text": "/cv IKEA sin separador\nDescripción"},
+            },
+            {
+                "update_id": 402,
+                "message": {"chat": {"id": 987654321}, "text": "/cv IKEA | Data Analyst"},
+            },
+            {
+                "update_id": 403,
+                "message": {"chat": {"id": 987654321}, "text": "/cv  | Data Analyst\nRequisitos SQL"},
+            },
+        ]
+    )
+    client = TelegramBotClient(_sample_settings(chat_id="987654321"), transport=transport)
+    spy_ai = _SpyAIAdvisor()
+    pdf_exporter = _FakePdfExporter()
+
+    report = sync_telegram(
+        base_dir=isolated_workspace,
+        use_ai=True,
+        ai_advisor=spy_ai,
+        pdf_exporter=pdf_exporter,
+        export_pdf=True,
+        telegram_client=client,
+    )
+
+    assert report.processed_commands == 3
+    assert report.errors == []
+    assert spy_ai.calls == []
+    assert pdf_exporter.calls == []
+
+    paths = WorkspacePaths.from_base_dir(isolated_workspace)
+    assert list(paths.cv_dir.rglob("*")) == []
+    assert [c["method"] for c in transport.calls] == [
+        "getUpdates",
+        "sendMessage",
+        "sendMessage",
+        "sendMessage",
+    ]
+    for call in transport.calls[1:]:
+        assert "Empresa | Puesto" in call["payload"]["text"]
+        assert "reply_markup" not in call["payload"]
+
+
+def test_telegram_cv_command_generates_pdf_sends_document_and_isolates_daily_state(
+    isolated_workspace: Path,
+) -> None:
+    paths = WorkspacePaths.from_base_dir(isolated_workspace)
+    master_cv = load_master_cv(resolve_master_cv_path(isolated_workspace))
+    expected_stem, _ = build_clean_cv_stem(
+        master_cv, company="IKEA", title="Junior Data & BI Analyst"
+    )
+
+    transport = _FakeTelegramTransport(
+        updates=[
+            {
+                "update_id": 501,
+                "message": {
+                    "chat": {"id": 987654321},
+                    "text": (
+                        "/cv IKEA | Junior Data & BI Analyst\n\n"
+                        "Buscamos perfil junior en Madrid con SQL, Python, Power BI y Excel."
+                    ),
+                },
+            },
+            {
+                "update_id": 502,
+                "message": {
+                    "chat": {"id": 987654321},
+                    "text": (
+                        "/cv Repsol | Risk Analyst\n"
+                        "Requisitos: análisis de riesgos, SQL y Power BI."
+                    ),
+                },
+            },
+        ]
+    )
+    client = TelegramBotClient(_sample_settings(chat_id="987654321"), transport=transport)
+    spy_ai = _SpyAIAdvisor()
+    pdf_exporter = _FakePdfExporter()
+
+    report = sync_telegram(
+        base_dir=isolated_workspace,
+        use_ai=True,
+        ai_advisor=spy_ai,
+        pdf_exporter=pdf_exporter,
+        export_pdf=True,
+        telegram_client=client,
+    )
+
+    assert report.processed_commands == 2
+    assert report.errors == []
+    assert len(spy_ai.calls) == 2
+    assert len(pdf_exporter.calls) == 2
+
+    # Sends ONLY sendDocument (no offer card, no inline buttons)
+    methods = [c["method"] for c in transport.calls]
+    assert methods == ["getUpdates", "sendDocument", "sendDocument"]
+    first_doc = transport.calls[1]
+    assert first_doc["files"]["document"][0] == f"{expected_stem}.pdf"
+    assert first_doc["files"]["document"][2] == "application/pdf"
+    assert "Junior Data &amp; BI Analyst @ IKEA" in first_doc["payload"]["caption"]
+    assert "reply_markup" not in first_doc["payload"]
+
+    # Total isolation from daily queue, tracker, seen_offers, archive, inbox, drafts, notified_offers
+    assert load_tracker_rows(paths.tracker_path) == []
+    assert not paths.tracker_path.exists()
+    assert load_candidates_queue(paths.candidates_queue_path) == []
+    assert not paths.candidates_queue_path.exists()
+    assert load_seen_offers(paths.seen_offers_path) == []
+    assert not paths.seen_offers_path.exists()
+    assert list(paths.archive_dir.glob("*.md")) == []
+    assert [p for p in paths.inbox_dir.glob("*.md") if not p.name.endswith(".example.md")] == []
+    assert list(paths.drafts_dir.glob("*.md")) == []
+    tg_state = load_telegram_state(paths.telegram_state_path)
+    assert tg_state.notified_offers == {}
+
+
+def test_telegram_cv_command_guarantees_generation_even_when_offer_fails_scorer(
+    isolated_workspace: Path,
+) -> None:
+    # Offer hits multiple red flags: blocked consultancy (PwC), senior title (Team Leader), Barcelona, short desc
+    transport = _FakeTelegramTransport(
+        updates=[
+            {
+                "update_id": 601,
+                "message": {
+                    "chat": {"id": 987654321},
+                    "text": (
+                        "/cv PwC | Data & Machine Learning Team Leader\n"
+                        "Posición presencial en Barcelona con 8+ años de experiencia."
+                    ),
+                },
+            }
+        ]
+    )
+    client = TelegramBotClient(_sample_settings(chat_id="987654321"), transport=transport)
+    spy_ai = _SpyAIAdvisor()
+    pdf_exporter = _FakePdfExporter()
+
+    report = sync_telegram(
+        base_dir=isolated_workspace,
+        use_ai=True,
+        ai_advisor=spy_ai,
+        pdf_exporter=pdf_exporter,
+        export_pdf=True,
+        telegram_client=client,
+    )
+
+    assert report.processed_commands == 1
+    assert report.errors == []
+    assert len(spy_ai.calls) == 1
+    assert len(pdf_exporter.calls) == 1
+    assert [c["method"] for c in transport.calls] == ["getUpdates", "sendDocument"]
+    assert pdf_exporter.calls[0].is_file()
+
+    # Also verify direct service call returns DESCARTAR result WITH materialized HTML + PDF
+    direct_res = generate_manual_cv(
+        "PwC",
+        "Data & Machine Learning Team Leader",
+        "Posición presencial en Barcelona con 8+ años.",
+        base_dir=isolated_workspace,
+        use_ai=False,
+        pdf_exporter=pdf_exporter,
+        export_pdf=True,
+    )
+    assert direct_res.recommendation == "DESCARTAR"
+    assert direct_res.cv_html_path is not None and direct_res.cv_html_path.is_file()
+    assert direct_res.cv_pdf_path is not None and direct_res.cv_pdf_path.is_file()
+
+
+def test_telegram_cv_command_security_html_escaping_and_error_resilience(
+    isolated_workspace: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    secret_token = "555666777:SECRET_TOKEN_SHOULD_NEVER_LEAK_12345"
+
+    # 1. Unauthorized chat_id is strictly rejected before touching AI/PDF
+    transport_unauth = _FakeTelegramTransport(
+        updates=[
+            {
+                "update_id": 701,
+                "message": {
+                    "chat": {"id": 111111111},
+                    "text": "/cv Santander | Data Analyst\nRequisitos: SQL y Python.",
+                },
+            }
+        ]
+    )
+    client_unauth = TelegramBotClient(
+        _sample_settings(token=secret_token, chat_id="987654321"),
+        transport=transport_unauth,
+    )
+    spy_ai = _SpyAIAdvisor()
+    pdf_exporter = _FakePdfExporter()
+
+    rep_unauth = sync_telegram(
+        base_dir=isolated_workspace,
+        use_ai=True,
+        ai_advisor=spy_ai,
+        pdf_exporter=pdf_exporter,
+        export_pdf=True,
+        telegram_client=client_unauth,
+    )
+    assert rep_unauth.ignored_unauthorized == 1
+    assert rep_unauth.processed_commands == 0
+    assert spy_ai.calls == []
+    assert pdf_exporter.calls == []
+    assert [c["method"] for c in transport_unauth.calls] == ["getUpdates"]
+
+    # 2. HTML escaping in manual caption
+    caption = format_manual_cv_caption("Acme <ES> & Co", 'Data "Junior" <AI>')
+    assert "&lt;ES&gt;" in caption
+    assert "&amp;" in caption
+    assert "&quot;Junior&quot;" in caption
+    assert "&lt;AI&gt;" in caption
+
+    # 3. Unexpected exception inside generate_manual_cv does NOT crash sync/watch and redacts token
+    def _boom(*args: Any, **kwargs: Any) -> Any:
+        raise RuntimeError(f"Fallo inesperado <crítico> con bot{secret_token}")
+
+    monkeypatch.setattr("career_ops.service.generate_manual_cv", _boom)
+
+    transport_err = _FakeTelegramTransport(
+        updates=[
+            {
+                "update_id": 702,
+                "message": {
+                    "chat": {"id": 987654321},
+                    "text": "/cv Acme <ES> | Data <AI>\nRequisitos SQL y Python.",
+                },
+            },
+            {
+                "update_id": 703,
+                "message": {
+                    "chat": {"id": 987654321},
+                    "text": "/help",
+                },
+            },
+        ]
+    )
+    client_err = TelegramBotClient(
+        _sample_settings(token=secret_token, chat_id="987654321"),
+        transport=transport_err,
+    )
+    rep_err = sync_telegram(
+        base_dir=isolated_workspace,
+        use_ai=False,
+        telegram_client=client_err,
+    )
+
+    # Both updates processed cleanly without raising (watch loop stays alive)
+    assert rep_err.processed_commands == 2
+    assert len(rep_err.errors) == 1
+    assert secret_token not in rep_err.errors[0]
+    assert "[REDACTED_TOKEN]" in rep_err.errors[0]
+
+    msg_calls = [c for c in transport_err.calls if c["method"] == "sendMessage"]
+    assert len(msg_calls) == 2
+    err_msg = msg_calls[0]["payload"]["text"]
+    assert secret_token not in err_msg
+    assert "&lt;ES&gt;" in err_msg
+    assert "&lt;AI&gt;" in err_msg
+    assert "&lt;crítico&gt;" in err_msg
+    assert "/cv" in msg_calls[1]["payload"]["text"]
+
 

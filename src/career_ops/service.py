@@ -53,6 +53,7 @@ from career_ops.models import (
     STATUS_PENDING,
     STATUS_SENT,
     AIAdvisoryReport,
+    BuiltCV,
     CandidateProfile,
     CandidateQueueRecord,
     CollectedOffer,
@@ -89,11 +90,15 @@ from career_ops.telegram_bot import (
     decode_callback_data,
     escape_html,
     extract_update_chat_id,
+    format_cv_usage_message,
     format_daily_zero_summary,
     format_help_message,
+    format_manual_cv_caption,
     format_status_message,
     is_authorized_chat,
     load_telegram_state,
+    parse_manual_cv_command,
+    redact_telegram_token,
     save_telegram_state,
 )
 from career_ops.tracker import (
@@ -104,6 +109,134 @@ from career_ops.tracker import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _run_cv_generation_pipeline(
+    result: EvaluationResult,
+    *,
+    root: Path,
+    paths: WorkspacePaths,
+    active_profile: CandidateProfile,
+    master_cv: dict,
+    cv_budget: CVPageBudget | None = None,
+    use_ai: bool = True,
+    ai_advisor: OfferAIAdvisor | None = None,
+    pdf_exporter: PdfExporter | None = None,
+    export_pdf: bool = True,
+    allow_discarded: bool = False,
+) -> BuiltCV | None:
+    """Run the unified verified achievement selector + optional AI advisor + ATS HTML/PDF builder."""
+    selected_achievements = select_verified_achievements_for_offer(
+        result,
+        master_cv,
+        budget=cv_budget,
+        allow_discarded=allow_discarded,
+    )
+
+    summary_override: str | None = None
+    bullet_overrides: dict[str, str] | None = None
+    if not use_ai:
+        result.ai_advisory = AIAdvisoryReport(
+            status=AI_STATUS_DISABLED,
+            model="",
+            reason="Capa IA desactivada (--no-ai).",
+        )
+    else:
+        active_advisor = ai_advisor or GeminiOfferAdvisor(
+            load_ai_settings(root, use_ai=True)
+        )
+        advisory = active_advisor.advise(
+            result,
+            master_cv,
+            selected_achievements,
+            profile=active_profile,
+        )
+        result.ai_advisory = advisory
+        if advisory.status == AI_STATUS_OK:
+            summary_override = advisory.tailored_cv_summary
+            bullet_overrides = advisory.tailored_bullets or None
+
+    active_pdf_exporter: PdfExporter | None = None
+    if export_pdf:
+        active_pdf_exporter = (
+            pdf_exporter
+            if pdf_exporter is not None
+            else ChromePdfExporter(resolve_chrome_path(root))
+        )
+
+    built_cv = build_tailored_cv(
+        result,
+        master_cv,
+        budget=cv_budget,
+        output_dir=paths.cv_dir,
+        summary_override=summary_override,
+        bullet_overrides=bullet_overrides,
+        pdf_exporter=active_pdf_exporter,
+        allow_discarded=allow_discarded,
+    )
+    if built_cv is not None:
+        result.cv_html_path = built_cv.html_path
+        result.cv_pdf_path = built_cv.pdf_path
+        result.cv_pdf_warning = built_cv.pdf_warning
+    return built_cv
+
+
+def generate_manual_cv(
+    company: str,
+    title: str,
+    description: str,
+    *,
+    base_dir: Path | None = None,
+    profile: CandidateProfile | None = None,
+    profile_path: Path | None = None,
+    master_cv_path: Path | None = None,
+    cv_budget: CVPageBudget | None = None,
+    use_ai: bool = True,
+    ai_advisor: OfferAIAdvisor | None = None,
+    pdf_exporter: PdfExporter | None = None,
+    export_pdf: bool = True,
+) -> EvaluationResult:
+    """Generate an on-demand tailored ATS CV (HTML + PDF) in total isolation from daily queue/tracker/archive."""
+    root = (base_dir or Path.cwd()).resolve()
+    load_local_env(root)
+    paths = WorkspacePaths.from_base_dir(root)
+
+    active_profile = profile or load_profile(
+        resolve_profile_path(root, explicit_path=profile_path)
+    )
+    resolved_cv_path = resolve_master_cv_path(root, explicit_path=master_cv_path)
+    if resolved_cv_path is None:
+        raise FileNotFoundError(
+            f"No se encontró master_cv.json ni master_cv.example.json en '{paths.data_dir}'."
+        )
+    master_cv = load_master_cv(resolved_cv_path)
+
+    offer = parse_offer(
+        OfferInput(
+            raw_text=description,
+            source_name="telegram:manual_cv",
+            metadata_overrides={
+                "company": company.strip(),
+                "title": title.strip(),
+            },
+        )
+    )
+    result = score_offer(offer, active_profile)
+
+    _run_cv_generation_pipeline(
+        result,
+        root=root,
+        paths=paths,
+        active_profile=active_profile,
+        master_cv=master_cv,
+        cv_budget=cv_budget,
+        use_ai=use_ai,
+        ai_advisor=ai_advisor,
+        pdf_exporter=pdf_exporter,
+        export_pdf=export_pdf,
+        allow_discarded=True,
+    )
+    return result
 
 
 def evaluate_offer_text(
@@ -151,56 +284,19 @@ def evaluate_offer_text(
         resolved_cv_path = resolve_master_cv_path(root, explicit_path=master_cv_path)
         if resolved_cv_path is not None:
             master_cv = load_master_cv(resolved_cv_path)
-            selected_achievements = select_verified_achievements_for_offer(
+            _run_cv_generation_pipeline(
                 result,
-                master_cv,
-                budget=cv_budget,
+                root=root,
+                paths=paths,
+                active_profile=active_profile,
+                master_cv=master_cv,
+                cv_budget=cv_budget,
+                use_ai=use_ai,
+                ai_advisor=ai_advisor,
+                pdf_exporter=pdf_exporter,
+                export_pdf=export_pdf,
+                allow_discarded=False,
             )
-
-            summary_override: str | None = None
-            bullet_overrides: dict[str, str] | None = None
-            if not use_ai:
-                result.ai_advisory = AIAdvisoryReport(
-                    status=AI_STATUS_DISABLED,
-                    model="",
-                    reason="Capa IA desactivada (--no-ai).",
-                )
-            else:
-                active_advisor = ai_advisor or GeminiOfferAdvisor(
-                    load_ai_settings(root, use_ai=True)
-                )
-                advisory = active_advisor.advise(
-                    result,
-                    master_cv,
-                    selected_achievements,
-                    profile=active_profile,
-                )
-                result.ai_advisory = advisory
-                if advisory.status == AI_STATUS_OK:
-                    summary_override = advisory.tailored_cv_summary
-                    bullet_overrides = advisory.tailored_bullets or None
-
-            active_pdf_exporter: PdfExporter | None = None
-            if export_pdf:
-                active_pdf_exporter = (
-                    pdf_exporter
-                    if pdf_exporter is not None
-                    else ChromePdfExporter(resolve_chrome_path(root))
-                )
-
-            built_cv = build_tailored_cv(
-                result,
-                master_cv,
-                budget=cv_budget,
-                output_dir=paths.cv_dir,
-                summary_override=summary_override,
-                bullet_overrides=bullet_overrides,
-                pdf_exporter=active_pdf_exporter,
-            )
-            if built_cv is not None:
-                result.cv_html_path = built_cv.html_path
-                result.cv_pdf_path = built_cv.pdf_path
-                result.cv_pdf_warning = built_cv.pdf_warning
 
     result.draft_path = write_draft(result, paths.drafts_dir)
     if record_in_tracker:
@@ -1442,6 +1538,86 @@ def sync_telegram(
             report.processed_commands += 1
             return
 
+        if cmd == "/cv":
+            report.processed_commands += 1
+            parsed_cv = parse_manual_cv_command(raw_text)
+            if parsed_cv is None:
+                _send_telegram_safe(client, format_cv_usage_message(), report.errors)
+                return
+
+            company, title, description = parsed_cv
+            try:
+                cv_result = generate_manual_cv(
+                    company,
+                    title,
+                    description,
+                    base_dir=root,
+                    profile=profile,
+                    profile_path=profile_path,
+                    master_cv_path=master_cv_path,
+                    cv_budget=cv_budget,
+                    use_ai=use_ai,
+                    ai_advisor=ai_advisor,
+                    pdf_exporter=pdf_exporter,
+                    export_pdf=export_pdf,
+                )
+            except Exception as exc:
+                safe_err = redact_telegram_token(
+                    str(exc), bot_token=client.settings.bot_token
+                )
+                logger.warning("Error generando CV manual (/cv): %s", safe_err)
+                report.errors.append(f"Error en /cv: {safe_err}")
+                _send_telegram_safe(
+                    client,
+                    (
+                        f"⚠️ No se pudo generar el CV para <b>{escape_html(company)}</b> — "
+                        f"{escape_html(title)}: {escape_html(safe_err)}"
+                    ),
+                    report.errors,
+                )
+                return
+
+            if cv_result.cv_pdf_path and Path(cv_result.cv_pdf_path).is_file():
+                try:
+                    client.send_document(
+                        Path(cv_result.cv_pdf_path),
+                        caption=format_manual_cv_caption(company, title),
+                    )
+                except (TelegramAPIError, OSError) as exc:
+                    safe_err = redact_telegram_token(
+                        str(exc), bot_token=client.settings.bot_token
+                    )
+                    logger.warning("Error enviando PDF de /cv a Telegram: %s", safe_err)
+                    report.errors.append(safe_err)
+                    _send_telegram_safe(
+                        client,
+                        (
+                            f"⚠️ Se generó el CV para <b>{escape_html(company)}</b> — {escape_html(title)}, "
+                            f"pero no se pudo adjuntar el PDF: {escape_html(safe_err)}"
+                        ),
+                        report.errors,
+                    )
+                return
+
+            detail = redact_telegram_token(
+                cv_result.cv_pdf_warning or "solo se generó versión HTML local",
+                bot_token=client.settings.bot_token,
+            )
+            html_note = (
+                f" (<code>{escape_html(Path(cv_result.cv_html_path).name)}</code>)"
+                if cv_result.cv_html_path
+                else ""
+            )
+            _send_telegram_safe(
+                client,
+                (
+                    f"📄 <b>CV manual generado sin PDF</b> para <b>{escape_html(company)}</b> — "
+                    f"{escape_html(title)}{html_note}: {escape_html(detail)}."
+                ),
+                report.errors,
+            )
+            return
+
         if cmd == "/skip":
             report.processed_commands += 1
             if not arg:
@@ -1930,46 +2106,31 @@ def refresh_cvs(
             )
             continue
 
-        selected_achievements = select_verified_achievements_for_offer(
-            result,
-            master_cv,
-            budget=cv_budget,
-        )
+        if use_ai and active_advisor is None:
+            active_advisor = GeminiOfferAdvisor(load_ai_settings(root, use_ai=True))
 
-        summary_override: str | None = None
-        bullet_overrides: dict[str, str] | None = None
-        ai_status = AI_STATUS_DISABLED
-        ai_model = ""
-        if not use_ai:
-            result.ai_advisory = AIAdvisoryReport(
-                status=AI_STATUS_DISABLED,
-                model="",
-                reason="Capa IA desactivada (--no-ai).",
-            )
-        else:
-            if active_advisor is None:
-                active_advisor = GeminiOfferAdvisor(load_ai_settings(root, use_ai=True))
-            advisory = active_advisor.advise(
-                result,
-                master_cv,
-                selected_achievements,
-                profile=active_profile,
-            )
-            result.ai_advisory = advisory
-            ai_status = advisory.status
-            ai_model = advisory.model
-            if advisory.status == AI_STATUS_OK:
-                summary_override = advisory.tailored_cv_summary
-                bullet_overrides = advisory.tailored_bullets or None
-
-        built_cv = build_tailored_cv(
+        built_cv = _run_cv_generation_pipeline(
             result,
-            master_cv,
-            budget=cv_budget,
-            output_dir=paths.cv_dir,
-            summary_override=summary_override,
-            bullet_overrides=bullet_overrides,
+            root=root,
+            paths=paths,
+            active_profile=active_profile,
+            master_cv=master_cv,
+            cv_budget=cv_budget,
+            use_ai=use_ai,
+            ai_advisor=active_advisor,
             pdf_exporter=active_pdf_exporter,
+            export_pdf=export_pdf,
+            allow_discarded=False,
+        )
+        ai_status = (
+            result.ai_advisory.status
+            if result.ai_advisory is not None
+            else AI_STATUS_DISABLED
+        )
+        ai_model = (
+            result.ai_advisory.model
+            if result.ai_advisory is not None
+            else ""
         )
         if built_cv is None:
             report.skipped_other_count += 1
