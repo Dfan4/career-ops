@@ -1351,7 +1351,7 @@ def test_telegram_cv_command_generates_pdf_sends_document_and_isolates_daily_sta
 def test_telegram_cv_command_guarantees_generation_even_when_offer_fails_scorer(
     isolated_workspace: Path,
 ) -> None:
-    # Offer hits multiple red flags: blocked consultancy (PwC), senior title (Team Leader), Barcelona, short desc
+    # Offer hits multiple red flags: blocked consultancy, senior title (Team Leader), Barcelona, short desc
     transport = _FakeTelegramTransport(
         updates=[
             {
@@ -1359,7 +1359,7 @@ def test_telegram_cv_command_guarantees_generation_even_when_offer_fails_scorer(
                 "message": {
                     "chat": {"id": 987654321},
                     "text": (
-                        "/cv PwC | Data & Machine Learning Team Leader\n"
+                        "/cv Example Staffing Corp | Data & Machine Learning Team Leader\n"
                         "Posición presencial en Barcelona con 8+ años de experiencia."
                     ),
                 },
@@ -1388,7 +1388,7 @@ def test_telegram_cv_command_guarantees_generation_even_when_offer_fails_scorer(
 
     # Also verify direct service call returns DESCARTAR result WITH materialized HTML + PDF
     direct_res = generate_manual_cv(
-        "PwC",
+        "Example Staffing Corp",
         "Data & Machine Learning Team Leader",
         "Posición presencial en Barcelona con 8+ años.",
         base_dir=isolated_workspace,

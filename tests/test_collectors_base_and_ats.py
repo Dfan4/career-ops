@@ -36,7 +36,9 @@ def test_example_collectors_config_loads_expected_defaults(isolated_workspace: P
     assert cfg_path.name == "collectors_config.example.json"
 
     cfg = load_collectors_config(cfg_path)
-    assert "bbva" in [c.lower() for c in cfg.ignore_companies]
+    assert "current employer inc." in [c.lower() for c in cfg.ignore_companies]
+    assert CollectorsConfig().ignore_companies == ()
+    assert CollectorsConfig.from_dict({}).ignore_companies == ()
     assert cfg.daily_top_k == 3
     assert cfg.min_score == 70
     assert cfg.jobspy.hours_old == 72
@@ -57,9 +59,9 @@ def test_example_collectors_config_loads_expected_defaults(isolated_workspace: P
     )
     tokens = {(b.provider, b.board_token) for b in cfg.ats_boards}
     assert tokens == {
-        ("greenhouse", "stripe"),
-        ("greenhouse", "adyen"),
-        ("greenhouse", "n26"),
+        ("greenhouse", "example-fintech"),
+        ("greenhouse", "horizon-payments"),
+        ("greenhouse", "meridian-bank"),
     }
     assert ("lever", "revolut") not in tokens
     assert ("lever", "cabify") not in tokens
@@ -103,12 +105,12 @@ def test_normalize_url_strips_tracking_params_and_preserves_job_ids() -> None:
 
 
 def test_is_ignored_company_partial_case_and_accent_insensitive() -> None:
-    ignored = ("bbva",)
-    assert is_ignored_company("BBVA", ignored) is True
-    assert is_ignored_company("BBVA Technology", ignored) is True
-    assert is_ignored_company("bbva españa", ignored) is True
-    assert is_ignored_company("Santander", ignored) is False
-    assert is_ignored_company("Roche Farma", ignored) is False
+    ignored = ("current employer",)
+    assert is_ignored_company("Current Employer Inc.", ignored) is True
+    assert is_ignored_company("Current Employer Technology", ignored) is True
+    assert is_ignored_company("current employer españa", ignored) is True
+    assert is_ignored_company("Example Global Bank", ignored) is False
+    assert is_ignored_company("Nova Health Systems", ignored) is False
 
 
 def test_ats_title_keyword_prefilter_rejects_unrelated_roles_and_avoids_false_substrings() -> None:

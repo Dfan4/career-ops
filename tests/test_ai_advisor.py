@@ -505,8 +505,8 @@ def test_cost_funnel_calls_ai_only_for_top_k_and_skip_promotion(
         CollectedOffer("Junior Data & Risk Analyst", "Amadeus", "Madrid", "Híbrido", "https://example.invalid/2", "jobspy:indeed", desc),
         CollectedOffer("Junior Operations Analyst", "Mapfre", "Madrid", "Híbrido", "https://example.invalid/3", "jobspy:indeed", desc),
         CollectedOffer("Junior BI Analyst", "Iberdrola", "Madrid", "Híbrido", "https://example.invalid/4", "jobspy:indeed", desc),
-        # Discarded offer (blocked consultancy PwC) -> must NEVER trigger AI
-        CollectedOffer("Junior Data Analyst", "PwC", "Madrid", "Híbrido", "https://example.invalid/5", "jobspy:indeed", desc),
+        # Discarded offer (blocked consultancy) -> must NEVER trigger AI
+        CollectedOffer("Junior Data Analyst", "Example Staffing Corp", "Madrid", "Híbrido", "https://example.invalid/5", "jobspy:indeed", desc),
     ]
 
     advisor = _CountingAdvisor()

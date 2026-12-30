@@ -1,6 +1,6 @@
 {
   "ignore_companies": [
-    "bbva"
+    "Current Employer Inc."
   ],
   "daily_top_k": 3,
   "min_score": 70,
@@ -91,19 +91,19 @@
   ],
   "ats_boards": [
     {
-      "company": "Stripe",
+      "company": "Example FinTech Corp",
       "provider": "greenhouse",
-      "board_token": "stripe"
+      "board_token": "example-fintech"
     },
     {
-      "company": "Adyen",
+      "company": "Horizon Payments",
       "provider": "greenhouse",
-      "board_token": "adyen"
+      "board_token": "horizon-payments"
     },
     {
-      "company": "N26",
+      "company": "Meridian Digital Bank",
       "provider": "greenhouse",
-      "board_token": "n26"
+      "board_token": "meridian-bank"
     }
   ]
 }

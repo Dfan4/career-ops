@@ -66,30 +66,12 @@
     "APIs": ["api", "apis", "rest api", "json"]
   },
   "preferred_companies": [
-    "Santander",
-    "BBVA",
-    "CaixaBank",
-    "ING",
-    "Bankinter",
-    "Revolut",
-    "N26",
-    "Stripe",
-    "Adyen",
-    "Trade Republic",
-    "PayPal",
-    "Visa",
-    "Mastercard",
-    "Amex",
-    "American Express",
-    "Repsol",
-    "Iberdrola",
-    "Telefonica",
-    "Telefónica",
-    "Amadeus",
-    "Roche",
-    "Novartis",
-    "Pfizer",
-    "Sanitas"
+    "Example Global Bank",
+    "Horizon FinTech",
+    "Atlas Energy Group",
+    "Nova Health Systems",
+    "Meridian Payments",
+    "Iberia Telecom Group"
   ],
   "big_company_signals": [
     "multinacional",
@@ -105,22 +87,14 @@
     "alcance internacional"
   ],
   "whitelisted_consultancies": [
-    "EY",
-    "Deloitte",
-    "Accenture",
-    "NTT Data",
-    "Management Solutions",
-    "Oliver Wyman",
-    "Nfoque"
+    "Northstar Advisory",
+    "Meridian Consulting",
+    "Vertex Strategy Group"
   ],
   "whitelisted_consultancy_aliases": {
-    "EY": ["ey", "ernst & young", "ernst and young"],
-    "Deloitte": ["deloitte"],
-    "Accenture": ["accenture"],
-    "NTT Data": ["ntt data", "nttdata"],
-    "Management Solutions": ["management solutions"],
-    "Oliver Wyman": ["oliver wyman"],
-    "Nfoque": ["nfoque", "nfoque advisory", "nfoque advisory services"]
+    "Northstar Advisory": ["northstar", "northstar advisory", "northstar advisory services"],
+    "Meridian Consulting": ["meridian consulting"],
+    "Vertex Strategy Group": ["vertex strategy", "vertex strategy group"]
   },
   "whitelisted_consulting_areas": [
     "datos",
@@ -145,35 +119,10 @@
     "data & ai"
   ],
   "blocked_consultancies": [
-    "PwC",
-    "PricewaterhouseCoopers",
-    "KPMG",
-    "Capgemini",
-    "Indra",
-    "Minsait",
-    "Sopra Steria",
-    "Atos",
-    "Eviden",
-    "Inetum",
-    "Alten",
-    "CGI",
-    "DXC",
-    "Babel",
-    "Viewnext",
-    "Devoteam",
-    "TCS",
-    "Tata Consultancy Services",
-    "Infosys",
-    "Wipro",
-    "Cognizant",
-    "HCL",
-    "Randstad",
-    "Adecco",
-    "Manpower",
-    "Hays",
-    "Michael Page",
-    "Page Personnel",
-    "Robert Walters"
+    "Example Staffing Corp",
+    "Generic Outsourcing Partners",
+    "Apex BodyShop Consulting",
+    "TempTalent Recruiting Ltd"
   ],
   "consulting_generic_signals": [
     "consultora tecnologica",
