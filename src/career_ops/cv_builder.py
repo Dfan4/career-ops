@@ -1,9 +1,10 @@
-"""Verified Master CV selector and 1-page A4 ATS-friendly HTML generator."""
+"""Verified Master CV selector, dynamic tailoring engine, and 1-page A4 ATS HTML/PDF generator."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from html import escape
+import math
 from pathlib import Path
 import re
 import subprocess
@@ -17,12 +18,92 @@ from career_ops.parser import normalize_text
 
 @dataclass(frozen=True)
 class CVPageBudget:
-    """Strict 1-page A4 content budget to prevent multi-page overflow."""
+    """Strict 1-page A4 content budget: full-page density without multi-page overflow."""
 
     max_total_bullets: int = 8
-    max_bullets_per_experience: int = 3
+    max_bullets_per_experience: int = 4
     max_bullets_per_project: int = 2
-    max_total_chars: int = 1650
+    max_total_chars: int = 2800
+    max_projects: int = 2
+    max_estimated_lines: int = 66
+
+
+@dataclass(frozen=True)
+class _DensityStyle:
+    name: str
+    body_font_pt: float
+    line_height: float
+    h1_font_pt: float
+    headline_font_pt: float
+    contact_font_pt: float
+    h2_font_pt: float
+    entry_title_pt: float
+    entry_meta_pt: float
+    edu_details_pt: float
+    header_pad_bottom_px: float
+    header_margin_bottom_px: float
+    section_margin_bottom_px: float
+    h2_margin_bottom_px: float
+    entry_margin_bottom_px: float
+    li_margin_bottom_px: float
+
+
+_DENSITY_SPACIOUS = _DensityStyle(
+    name="spacious",
+    body_font_pt=9.9,
+    line_height=1.42,
+    h1_font_pt=16.6,
+    headline_font_pt=10.1,
+    contact_font_pt=8.8,
+    h2_font_pt=9.8,
+    entry_title_pt=9.8,
+    entry_meta_pt=8.9,
+    edu_details_pt=9.3,
+    header_pad_bottom_px=7.5,
+    header_margin_bottom_px=11.0,
+    section_margin_bottom_px=11.0,
+    h2_margin_bottom_px=5.5,
+    entry_margin_bottom_px=7.0,
+    li_margin_bottom_px=3.8,
+)
+
+_DENSITY_BALANCED = _DensityStyle(
+    name="balanced",
+    body_font_pt=9.45,
+    line_height=1.36,
+    h1_font_pt=16.0,
+    headline_font_pt=9.75,
+    contact_font_pt=8.6,
+    h2_font_pt=9.5,
+    entry_title_pt=9.45,
+    entry_meta_pt=8.65,
+    edu_details_pt=9.0,
+    header_pad_bottom_px=6.5,
+    header_margin_bottom_px=9.5,
+    section_margin_bottom_px=9.2,
+    h2_margin_bottom_px=4.8,
+    entry_margin_bottom_px=5.8,
+    li_margin_bottom_px=2.9,
+)
+
+_DENSITY_COMPACT = _DensityStyle(
+    name="compact",
+    body_font_pt=8.9,
+    line_height=1.27,
+    h1_font_pt=15.0,
+    headline_font_pt=9.3,
+    contact_font_pt=8.2,
+    h2_font_pt=9.1,
+    entry_title_pt=8.95,
+    entry_meta_pt=8.25,
+    edu_details_pt=8.5,
+    header_pad_bottom_px=5.0,
+    header_margin_bottom_px=7.0,
+    section_margin_bottom_px=6.5,
+    h2_margin_bottom_px=3.5,
+    entry_margin_bottom_px=4.2,
+    li_margin_bottom_px=1.9,
+)
 
 
 class PdfExporter(Protocol):
@@ -126,6 +207,111 @@ def export_cv_to_pdf(
     return exporter.export_pdf(html_path, target_pdf)
 
 
+# ---------------------------------------------------------------------------
+# Bilingual Offer Signal Expansion & Deterministic Ranking
+# ---------------------------------------------------------------------------
+
+_BILINGUAL_SIGNAL_MAP: tuple[tuple[str, str], ...] = (
+    ("cuadros de mando", "dashboards bi business intelligence reporting"),
+    ("visualizacion de datos", "dashboards bi business intelligence looker studio power bi"),
+    ("inteligencia de negocio", "bi business intelligence dashboards reporting"),
+    ("analista de datos", "data analyst analytics python sql"),
+    ("ciencia de datos", "data science machine learning python clustering"),
+    ("aprendizaje automatico", "machine learning clustering k-means scikit-learn"),
+    ("segmentacion", "clustering k-means pca segmentation"),
+    ("analitica de personas", "people analytics workforce metrics"),
+    ("gestion de riesgos", "risk management risk analytics rca bcbs"),
+    ("riesgo operacional", "risk operational risk rca bcbs internal controls"),
+    ("riesgo de credito", "risk credit risk banking analytics"),
+    ("riesgos", "risk risk management risk analytics"),
+    ("auditoria", "audit risk audit internal controls rca"),
+    ("controles internos", "internal controls control reviews rca audit"),
+    ("control interno", "internal controls control reviews rca audit"),
+    ("cumplimiento normativo", "compliance regulatory bcbs eu ai act governance"),
+    ("cumplimiento", "compliance regulatory governance"),
+    ("basilea", "basel bcbs compliance risk"),
+    ("proteccion de datos", "personal data protection data privacy gdpr governance"),
+    ("privacidad", "data privacy personal data protection gdpr"),
+    ("calidad del dato", "data quality data governance etl"),
+    ("gobierno del dato", "data governance data quality privacy"),
+    ("ia generativa", "genai generative ai llm gemini ai"),
+    ("inteligencia artificial", "ai applied ai genai llm eu ai act"),
+    ("agentes ia", "ai agents automation llm workflows"),
+    ("automatizacion", "automation workflows python ci/cd"),
+    ("modelado de datos", "data modeling star schema sql postgresql"),
+    ("banca", "banking finance financial"),
+    ("estadistica", "statistics scipy analytics"),
+    ("pruebas unitarias", "pytest testing ci/cd"),
+    ("integracion continua", "ci/cd github actions"),
+)
+
+_DOMAIN_TERMS: tuple[str, ...] = (
+    "python",
+    "pandas",
+    "scikit-learn",
+    "scipy",
+    "pytest",
+    "sql",
+    "postgresql",
+    "power bi",
+    "dax",
+    "looker studio",
+    "looker",
+    "excel",
+    "git",
+    "github actions",
+    "github",
+    "ci/cd",
+    "aws",
+    "cloud",
+    "lseg",
+    "people analytics",
+    "machine learning",
+    "k-means",
+    "clustering",
+    "pca",
+    "star schema",
+    "etl",
+    "dashboards",
+    "reporting",
+    "kpi",
+    "kpis",
+    "kri",
+    "kris",
+    "fte",
+    "risk",
+    "risk audit",
+    "rca",
+    "bcbs",
+    "basel",
+    "internal controls",
+    "control reviews",
+    "compliance",
+    "regulatory",
+    "data governance",
+    "data quality",
+    "data privacy",
+    "personal data protection",
+    "gdpr",
+    "eu ai act",
+    "ai governance",
+    "genai",
+    "generative ai",
+    "llm",
+    "gemini",
+    "pydantic",
+    "human-in-the-loop",
+    "automation",
+    "workflows",
+    "telegram",
+    "banking",
+    "power automate",
+    "power query",
+    "tableau",
+    "vba",
+)
+
+
 def _tag_matches_text(tag: str, norm_text: str) -> bool:
     norm_tag = normalize_text(tag)
     if not norm_tag:
@@ -134,27 +320,228 @@ def _tag_matches_text(tag: str, norm_text: str) -> bool:
     return re.search(rf"(?<![a-z0-9]){escaped}(?![a-z0-9])", norm_text) is not None
 
 
-def _score_achievement(
-    achievement: dict[str, Any],
-    result: EvaluationResult,
-) -> tuple[int, int]:
-    """Deterministically rank a verified achievement against an EvaluationResult."""
-    tags = [str(t) for t in achievement.get("tags", [])]
+def _build_offer_signal_bundle(result: EvaluationResult) -> dict[str, str]:
+    """Build normalized offer search strings with bilingual ES->EN signal expansion."""
     offer_norm = result.offer.normalized_text
+    title_norm = normalize_text(result.offer.title)
     matched_skills_norm = " ".join(normalize_text(s) for s in result.matched_skills)
     matched_roles_norm = " ".join(normalize_text(r) for r in result.matched_roles)
 
+    expanded_parts = [offer_norm, title_norm, matched_skills_norm, matched_roles_norm]
+    base_blob = " ".join(p for p in expanded_parts if p)
+    for es_phrase, en_expansion in _BILINGUAL_SIGNAL_MAP:
+        if _tag_matches_text(es_phrase, base_blob):
+            expanded_parts.append(en_expansion)
+
+    return {
+        "offer_norm": offer_norm,
+        "title_norm": title_norm,
+        "matched_skills_norm": matched_skills_norm,
+        "matched_roles_norm": matched_roles_norm,
+        "expanded_norm": " ".join(p for p in expanded_parts if p),
+    }
+
+
+def _score_text_against_signals(text: str, signals: dict[str, str]) -> int:
+    norm_item = normalize_text(text)
+    if not norm_item:
+        return 0
+    score = 0
+    for term in _DOMAIN_TERMS:
+        if not _tag_matches_text(term, norm_item):
+            continue
+        if _tag_matches_text(term, signals["title_norm"]):
+            score += 4
+        elif _tag_matches_text(term, signals["expanded_norm"]):
+            score += 2
+        if signals["matched_skills_norm"] and _tag_matches_text(term, signals["matched_skills_norm"]):
+            score += 2
+    return score
+
+
+def _score_achievement(
+    achievement: dict[str, Any],
+    result: EvaluationResult,
+    signals: dict[str, str] | None = None,
+) -> tuple[int, int]:
+    """Deterministically rank a verified achievement against an EvaluationResult."""
+    sig = signals or _build_offer_signal_bundle(result)
+    tags = [str(t) for t in achievement.get("tags", [])]
+
     relevance = 0
     for tag in tags:
-        if _tag_matches_text(tag, offer_norm):
+        if _tag_matches_text(tag, sig["title_norm"]):
+            relevance += 5
+        elif _tag_matches_text(tag, sig["offer_norm"]):
             relevance += 3
-        if matched_skills_norm and _tag_matches_text(tag, matched_skills_norm):
+        elif _tag_matches_text(tag, sig["expanded_norm"]):
             relevance += 2
-        if matched_roles_norm and _tag_matches_text(tag, matched_roles_norm):
+        if sig["matched_skills_norm"] and _tag_matches_text(tag, sig["matched_skills_norm"]):
+            relevance += 2
+        if sig["matched_roles_norm"] and _tag_matches_text(tag, sig["matched_roles_norm"]):
             relevance += 2
 
+    relevance += _score_text_against_signals(str(achievement.get("text", "")), sig)
     priority = int(achievement.get("priority", 0))
     return relevance, priority
+
+
+def order_skills_for_offer(
+    skills_by_category: dict[str, list[str]],
+    result: EvaluationResult,
+) -> list[tuple[str, list[str]]]:
+    """Dynamically reorder skill categories and items by offer keyword match without adding skills."""
+    if not isinstance(skills_by_category, dict):
+        return []
+    signals = _build_offer_signal_bundle(result)
+
+    ranked_categories: list[tuple[int, int, int, str, list[str]]] = []
+    for cat_idx, (category, raw_items) in enumerate(skills_by_category.items()):
+        cat_name = str(category).strip()
+        items = [str(item).strip() for item in (raw_items or []) if str(item).strip()]
+        if not cat_name or not items:
+            continue
+
+        scored_items: list[tuple[int, int, str]] = []
+        for item_idx, item in enumerate(items):
+            item_score = _score_text_against_signals(item, signals)
+            if _tag_matches_text(item, signals["expanded_norm"]):
+                item_score += 3
+            scored_items.append((item_score, -item_idx, item))
+
+        scored_items.sort(key=lambda t: (t[0], t[1]), reverse=True)
+        ordered_items = [item for _, _, item in scored_items]
+        cat_title_score = _score_text_against_signals(cat_name, signals)
+        total_score = cat_title_score + sum(s for s, _, _ in scored_items)
+        max_item_score = max(s for s, _, _ in scored_items)
+        ranked_categories.append((total_score, max_item_score, -cat_idx, cat_name, ordered_items))
+
+    ranked_categories.sort(key=lambda t: (t[0], t[1], t[2]), reverse=True)
+    return [(cat_name, ordered_items) for _, _, _, cat_name, ordered_items in ranked_categories]
+
+
+def adapt_deterministic_headline(
+    master_cv: dict[str, Any],
+    result: EvaluationResult,
+) -> str:
+    """Select verified track headline and reorder its verified pillars to lead with offer priorities."""
+    headlines = master_cv.get("headlines", {}) or {}
+    base_headline = str(
+        headlines.get(result.primary_track)
+        or headlines.get("default")
+        or "Data & Risk Analytics Analyst"
+    ).strip()
+    if not base_headline:
+        return "Data & Risk Analytics Analyst"
+
+    delimiter = " · " if " · " in base_headline else (" | " if " | " in base_headline else None)
+    if not delimiter:
+        return base_headline
+
+    pillars = [p.strip() for p in base_headline.split(delimiter) if p.strip()]
+    if len(pillars) <= 1:
+        return base_headline
+
+    signals = _build_offer_signal_bundle(result)
+    scored: list[tuple[int, int, str]] = []
+    for idx, pillar in enumerate(pillars):
+        score = _score_text_against_signals(pillar, signals)
+        scored.append((score, -idx, pillar))
+
+    if max(s for s, _, _ in scored) <= 0:
+        return base_headline
+
+    scored.sort(key=lambda item: (item[0], item[1]), reverse=True)
+    return delimiter.join(pillar for _, _, pillar in scored)
+
+
+def _estimate_wrapped_lines(text: str, chars_per_line: int) -> int:
+    clean = " ".join(str(text or "").split())
+    if not clean:
+        return 0
+    return max(1, math.ceil(len(clean) / max(30, chars_per_line)))
+
+
+def estimate_cv_lines(
+    master_cv: dict[str, Any],
+    *,
+    headline: str,
+    summary: str,
+    selected_experiences: list[dict[str, Any]],
+    selected_projects: list[dict[str, Any]],
+    ordered_skills: list[tuple[str, list[str]]] | None = None,
+    chars_per_line: int = 104,
+) -> float:
+    """Estimate vertical line consumption on an A4 page (186mm printable width) for density control."""
+    lines = 4.2  # Header (name + headline + contact + divider)
+    if len(headline) > 95:
+        lines += 1.0
+
+    # Professional Summary
+    if summary.strip():
+        lines += 1.9 + _estimate_wrapped_lines(summary, chars_per_line)
+
+    # Professional Experience
+    if selected_experiences:
+        lines += 1.8
+        for exp in selected_experiences:
+            lines += 2.3  # role|company + meta
+            for b in exp.get("bullets", []):
+                lines += _estimate_wrapped_lines(str(b.get("text", "")), chars_per_line - 4) + 0.18
+
+    # Featured Projects
+    if selected_projects:
+        lines += 1.8
+        for proj in selected_projects:
+            lines += 2.3  # project title + context/url
+            for b in proj.get("bullets", []):
+                lines += _estimate_wrapped_lines(str(b.get("text", "")), chars_per_line - 4) + 0.18
+
+    # Education
+    education = master_cv.get("education", []) or []
+    if education:
+        lines += 1.8
+        for edu in education:
+            lines += 2.1
+            details = str(edu.get("details", "")).strip()
+            if details:
+                lines += _estimate_wrapped_lines(details, chars_per_line) + 0.15
+
+    # Skills
+    skills_pairs = (
+        ordered_skills
+        if ordered_skills is not None
+        else [
+            (str(cat), [str(i) for i in (items or [])])
+            for cat, items in (master_cv.get("skills_by_category") or {}).items()
+        ]
+    )
+    if skills_pairs:
+        lines += 1.8
+        for cat, items in skills_pairs:
+            line_text = f"{cat}: {', '.join(items)}"
+            lines += _estimate_wrapped_lines(line_text, chars_per_line) + 0.12
+
+    # Certifications & Languages
+    certs = [str(c).strip() for c in (master_cv.get("certifications") or []) if str(c).strip()]
+    langs = [str(l).strip() for l in (master_cv.get("languages") or []) if str(l).strip()]
+    if certs or langs:
+        lines += 1.8
+        if certs:
+            lines += _estimate_wrapped_lines("Certifications: " + " | ".join(certs), chars_per_line)
+        if langs:
+            lines += _estimate_wrapped_lines("Languages: " + " | ".join(langs), chars_per_line)
+
+    return round(lines, 2)
+
+
+def _select_density_style(estimated_lines: float) -> _DensityStyle:
+    """Choose typography/spacing preset so 1-page A4 looks balanced and never overflows."""
+    if estimated_lines <= 52.0:
+        return _DENSITY_SPACIOUS
+    if estimated_lines <= 64.0:
+        return _DENSITY_BALANCED
+    return _DENSITY_COMPACT
 
 
 def _select_verified_sections(
@@ -162,37 +549,57 @@ def _select_verified_sections(
     result: EvaluationResult,
     budget: CVPageBudget,
     base_chars: int,
+    *,
+    headline: str = "",
+    summary: str = "",
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], int, int]:
-    """Select verified achievements strictly within bullet and character budgets."""
+    """Select and dynamically rank verified experiences and projects strictly within 1-page A4 budget."""
+    signals = _build_offer_signal_bundle(result)
+
+    # 1. Score all experience achievements
     exp_candidates: list[tuple[int, int, int, int, dict[str, Any], dict[str, Any]]] = []
     for exp_idx, exp in enumerate(master_cv.get("experiences", [])):
         for ach_idx, ach in enumerate(exp.get("achievements", [])):
-            rel, prio = _score_achievement(ach, result)
+            rel, prio = _score_achievement(ach, result, signals)
             exp_candidates.append((rel, prio, -exp_idx, -ach_idx, exp, ach))
-
-    proj_candidates: list[tuple[int, int, int, int, dict[str, Any], dict[str, Any]]] = []
-    for proj_idx, proj in enumerate(master_cv.get("projects", [])):
-        for ach_idx, ach in enumerate(proj.get("achievements", [])):
-            rel, prio = _score_achievement(ach, result)
-            proj_candidates.append((rel, prio, -proj_idx, -ach_idx, proj, ach))
-
     exp_candidates.sort(key=lambda item: (item[0], item[1], item[2], item[3]), reverse=True)
-    proj_candidates.sort(key=lambda item: (item[0], item[1], item[2], item[3]), reverse=True)
+
+    # 2. Score each project holistically and sort projects by offer relevance descending
+    ranked_projects: list[
+        tuple[int, int, int, int, dict[str, Any], list[tuple[int, int, int, dict[str, Any]]]]
+    ] = []
+    for proj_idx, proj in enumerate(master_cv.get("projects", [])):
+        ach_scored: list[tuple[int, int, int, dict[str, Any]]] = []
+        for ach_idx, ach in enumerate(proj.get("achievements", [])):
+            rel, prio = _score_achievement(ach, result, signals)
+            ach_scored.append((rel, prio, -ach_idx, ach))
+        ach_scored.sort(key=lambda item: (item[0], item[1], item[2]), reverse=True)
+        if not ach_scored:
+            continue
+
+        top_k = ach_scored[: max(1, budget.max_bullets_per_project)]
+        header_blob = f"{proj.get('name', '')} {proj.get('context', '')}"
+        header_rel = _score_text_against_signals(header_blob, signals)
+        proj_rel = header_rel + sum(item[0] for item in top_k)
+        max_bullet_rel = top_k[0][0]
+        sum_prio = sum(item[1] for item in top_k)
+        ranked_projects.append((proj_rel, max_bullet_rel, sum_prio, -proj_idx, proj, ach_scored))
+
+    ranked_projects.sort(key=lambda item: (item[0], item[1], item[2], item[3]), reverse=True)
 
     selected_exp_map: dict[str, list[dict[str, Any]]] = {}
-    selected_proj_map: dict[str, list[dict[str, Any]]] = {}
     used_bullets = 0
     used_chars = base_chars
 
-    # Reserve at least 1-2 slots for projects when projects exist and total budget allows
-    has_projects = bool(proj_candidates)
+    has_projects = bool(ranked_projects)
+    min_project_slots = min(2, budget.max_bullets_per_project) if has_projects else 0
     exp_bullet_cap = (
-        max(1, budget.max_total_bullets - min(2, budget.max_bullets_per_project))
-        if has_projects and budget.max_total_bullets >= 4
+        max(1, budget.max_total_bullets - min_project_slots)
+        if has_projects and budget.max_total_bullets >= 3
         else budget.max_total_bullets
     )
 
-    # 1. Pick highest-relevance verified experience achievements
+    # 3. Pick highest-relevance verified experience achievements
     for rel, prio, _, _, exp, ach in exp_candidates:
         if used_bullets >= exp_bullet_cap:
             break
@@ -217,32 +624,7 @@ def _select_verified_sections(
         used_bullets += 1
         used_chars += len(text)
 
-    # 2. Pick highest-relevance verified project achievements
-    for rel, prio, _, _, proj, ach in proj_candidates:
-        if used_bullets >= budget.max_total_bullets:
-            break
-        proj_id = str(proj.get("id") or proj.get("name"))
-        current_for_proj = selected_proj_map.setdefault(proj_id, [])
-        if len(current_for_proj) >= budget.max_bullets_per_project:
-            continue
-        text = str(ach.get("text", "")).strip()
-        if not text:
-            continue
-        if used_chars + len(text) > budget.max_total_chars:
-            continue
-        current_for_proj.append(
-            {
-                "id": ach.get("id", ""),
-                "text": text,
-                "tags": list(ach.get("tags", [])),
-                "relevance": rel,
-                "priority": prio,
-            }
-        )
-        used_bullets += 1
-        used_chars += len(text)
-
-    # 3. Preserve original chronological experience/project ordering
+    # Preserve chronological ordering for experiences (with bullets inside each ranked by relevance)
     selected_experiences: list[dict[str, Any]] = []
     for exp in master_cv.get("experiences", []):
         exp_id = str(exp.get("id") or exp.get("role"))
@@ -260,11 +642,66 @@ def _select_verified_sections(
                 }
             )
 
+    # 4. Dynamically pick the best 1 (or 2 if they fit cleanly on 1 A4 page) projects in relevance order
+    ordered_skills = order_skills_for_offer(master_cv.get("skills_by_category") or {}, result)
     selected_projects: list[dict[str, Any]] = []
-    for proj in master_cv.get("projects", []):
+    max_projects = max(1, int(getattr(budget, "max_projects", 2)))
+    max_est_lines = float(getattr(budget, "max_estimated_lines", 66))
+
+    for proj_rank_idx, (_, _, _, _, proj, ach_scored) in enumerate(ranked_projects):
+        if len(selected_projects) >= max_projects:
+            break
+        if used_bullets >= budget.max_total_bullets:
+            break
+
         proj_id = str(proj.get("id") or proj.get("name"))
-        bullets = selected_proj_map.get(proj_id, [])
-        if bullets:
+        chosen_bullets: list[dict[str, Any]] = []
+        proj_chars_added = 0
+
+        for rel, prio, _, ach in ach_scored:
+            if len(chosen_bullets) >= budget.max_bullets_per_project:
+                break
+            if used_bullets + len(chosen_bullets) >= budget.max_total_bullets:
+                break
+            text = str(ach.get("text", "")).strip()
+            if not text:
+                continue
+            if used_chars + proj_chars_added + len(text) > budget.max_total_chars:
+                continue
+
+            candidate_bullet = {
+                "id": ach.get("id", ""),
+                "text": text,
+                "tags": list(ach.get("tags", [])),
+                "relevance": rel,
+                "priority": prio,
+            }
+            candidate_proj = {
+                "id": proj_id,
+                "name": proj.get("name", ""),
+                "context": proj.get("context", ""),
+                "period": proj.get("period", ""),
+                "link": proj.get("link", ""),
+                "url": proj.get("url", ""),
+                "label": proj.get("label", ""),
+                "bullets": [*chosen_bullets, candidate_bullet],
+            }
+            projected_lines = estimate_cv_lines(
+                master_cv,
+                headline=headline,
+                summary=summary,
+                selected_experiences=selected_experiences,
+                selected_projects=[*selected_projects, candidate_proj],
+                ordered_skills=ordered_skills,
+            )
+            # Always allow at least 1 bullet of the #1 project if chars allow; enforce strict A4 line cap afterwards
+            if (proj_rank_idx > 0 or chosen_bullets) and projected_lines > max_est_lines:
+                break
+
+            chosen_bullets.append(candidate_bullet)
+            proj_chars_added += len(text)
+
+        if chosen_bullets:
             selected_projects.append(
                 {
                     "id": proj_id,
@@ -274,12 +711,18 @@ def _select_verified_sections(
                     "link": proj.get("link", ""),
                     "url": proj.get("url", ""),
                     "label": proj.get("label", ""),
-                    "bullets": bullets,
+                    "bullets": chosen_bullets,
                 }
             )
+            used_bullets += len(chosen_bullets)
+            used_chars += proj_chars_added
 
     return selected_experiences, selected_projects, used_bullets, used_chars
 
+
+# ---------------------------------------------------------------------------
+# English-Only Normalization & ATS Filenames
+# ---------------------------------------------------------------------------
 
 DEFAULT_CV_LANGUAGE = "en"
 
@@ -359,6 +802,42 @@ _EXTRA_ASCII_MAP: dict[str, str] = {
     "Đ": "D",
 }
 
+_ES_TO_EN_METADATA_REPLACEMENTS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"\bactualidad\b", re.IGNORECASE), "Present"),
+    (re.compile(r"\bpresente\b", re.IGNORECASE), "Present"),
+    (re.compile(r"\benero\b", re.IGNORECASE), "January"),
+    (re.compile(r"\bfebrero\b", re.IGNORECASE), "February"),
+    (re.compile(r"\bmarzo\b", re.IGNORECASE), "March"),
+    (re.compile(r"\babril\b", re.IGNORECASE), "April"),
+    (re.compile(r"\bmayo\b", re.IGNORECASE), "May"),
+    (re.compile(r"\bjunio\b", re.IGNORECASE), "June"),
+    (re.compile(r"\bjulio\b", re.IGNORECASE), "July"),
+    (re.compile(r"\bagosto\b", re.IGNORECASE), "August"),
+    (re.compile(r"\bseptiembre\b", re.IGNORECASE), "September"),
+    (re.compile(r"\boctubre\b", re.IGNORECASE), "October"),
+    (re.compile(r"\bnoviembre\b", re.IGNORECASE), "November"),
+    (re.compile(r"\bdiciembre\b", re.IGNORECASE), "December"),
+    (re.compile(r"\bene\b", re.IGNORECASE), "Jan"),
+    (re.compile(r"\babr\b", re.IGNORECASE), "Apr"),
+    (re.compile(r"\bago\b", re.IGNORECASE), "Aug"),
+    (re.compile(r"\bdic\b", re.IGNORECASE), "Dec"),
+    (re.compile(r"\bh[ií]brid[oa]\b", re.IGNORECASE), "Hybrid"),
+    (re.compile(r"\bremot[eo]\b", re.IGNORECASE), "Remote"),
+    (re.compile(r"\bteletrabajo\b", re.IGNORECASE), "Remote"),
+    (re.compile(r"\bpresencial\b", re.IGNORECASE), "On-site"),
+    (re.compile(r"\bespa[nñ]a\b", re.IGNORECASE), "Spain"),
+)
+
+
+def _normalize_english_metadata(text: str) -> str:
+    """Enforce English-only dates, locations, and work-modality tokens in CV metadata."""
+    out = str(text or "").strip()
+    if not out:
+        return ""
+    for pattern, repl in _ES_TO_EN_METADATA_REPLACEMENTS:
+        out = pattern.sub(repl, out)
+    return out
+
 
 def _to_ascii(text: str) -> str:
     """Convert text to clean ASCII (strips accents, converts ñ -> n, preserves case)."""
@@ -390,7 +869,7 @@ def _extract_candidate_name_parts(
     tokens = [_format_filename_token(t) for t in re.findall(r"[A-Za-z0-9]+", ascii_name)]
     tokens = [t for t in tokens if t]
     if not tokens:
-        return [_CV_LABELS[lang_code]["default_candidate"]]
+        return [_CV_LABELS[DEFAULT_CV_LANGUAGE]["default_candidate"]]
     return tokens[:2]
 
 
@@ -484,7 +963,6 @@ def resolve_cv_stem_and_path(
         if candidate_path.exists():
             existing_oid = _read_existing_cv_offer_id(candidate_path)
             return candidate_path if existing_oid == target_offer_id else None
-        # Backward compatibility: avoid colliding with a legacy HTML in output_dir belonging to another offer_id
         legacy_path = output_dir / f"{stem}.html"
         if legacy_path.exists():
             legacy_oid = _read_existing_cv_offer_id(legacy_path)
@@ -505,46 +983,26 @@ def resolve_cv_stem_and_path(
             return numbered_stem, resolved
         counter += 1
 
+
 _CV_LABELS: dict[str, dict[str, str]] = {
     "en": {
         "lang": "en",
         "default_candidate": "Candidate",
         "summary": "Professional Summary",
-        "experience": "Experience",
-        "projects": "Relevant Projects",
-        "skills": "Technical Skills",
+        "experience": "Professional Experience",
+        "projects": "Featured Projects",
+        "skills": "Technical & Business Skills",
         "education": "Education",
         "certs_and_langs": "Certifications & Languages",
         "certifications": "Certifications",
         "languages": "Languages",
     },
-    "es": {
-        "lang": "es",
-        "default_candidate": "Candidato",
-        "summary": "Perfil Profesional",
-        "experience": "Experiencia",
-        "projects": "Proyectos Relevantes",
-        "skills": "Skills Técnicas",
-        "education": "Educación",
-        "certs_and_langs": "Certificaciones e Idiomas",
-        "certifications": "Certificaciones",
-        "languages": "Idiomas",
-    },
 }
 
 
 def _resolve_language(master_cv: dict[str, Any], language: str | None = None) -> str:
-    """Resolve CV HTML language ('en' or 'es'), defaulting to 'en'."""
-    raw = (
-        language
-        if language is not None and str(language).strip()
-        else master_cv.get("language")
-    )
-    if isinstance(raw, str):
-        normalized = raw.strip().lower().replace("_", "-")
-        primary = normalized.split("-", 1)[0]
-        if primary in _CV_LABELS:
-            return primary
+    """Enforce English-only CV generation across all offers and templates."""
+    _ = (master_cv, language)
     return DEFAULT_CV_LANGUAGE
 
 
@@ -559,6 +1017,12 @@ _KNOWN_MODALITY_RE = re.compile(
     re.IGNORECASE,
 )
 
+_LEAD_LABEL_RE = re.compile(r"^(?P<lead>[^:.\n]{2,64}):\s+(?P<body>.+)$")
+_URL_LIKE_RE = re.compile(
+    r"^(?:https?://|www\.|(?:github|gitlab|linkedin|bitbucket)\.com/|[\w.-]+\.(?:com|io|dev|org|net)/)",
+    re.IGNORECASE,
+)
+
 
 def _join_pipe(parts: Iterable[str]) -> str:
     """Join non-empty inline HTML fragments with a literal DOM ' | ' text separator."""
@@ -567,7 +1031,7 @@ def _join_pipe(parts: Iterable[str]) -> str:
 
 
 def _split_location_and_modality(raw_location: str, raw_modality: str = "") -> tuple[str, str]:
-    """Separate trailing parenthetical work modality (e.g. 'Madrid (Hybrid)') into clean fields."""
+    """Separate trailing parenthetical work modality (e.g. 'Madrid (Hybrid)') into clean English fields."""
     loc = str(raw_location or "").strip()
     mod = str(raw_modality or "").strip()
     if loc:
@@ -578,7 +1042,47 @@ def _split_location_and_modality(raw_location: str, raw_modality: str = "") -> t
                 loc = match.group("loc").strip()
                 if not mod:
                     mod = candidate_mod
-    return loc, mod
+    return _normalize_english_metadata(loc), _normalize_english_metadata(mod)
+
+
+def _is_url_like(value: str) -> bool:
+    return bool(_URL_LIKE_RE.match(str(value or "").strip()))
+
+
+def _normalize_external_href(raw_url: str) -> str:
+    cleaned = str(raw_url or "").strip()
+    if not cleaned:
+        return ""
+    if re.match(r"^https?://", cleaned, re.IGNORECASE):
+        return cleaned
+    return f"https://{cleaned.lstrip('/')}"
+
+
+def _clean_url_label(raw_url: str) -> str:
+    cleaned = str(raw_url or "").strip()
+    cleaned = re.sub(r"^https?://", "", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"^www\.", "", cleaned, flags=re.IGNORECASE)
+    return cleaned.rstrip("/")
+
+
+def _render_clickable_link(raw_url: str, *, css_class: str = "") -> str:
+    href = _normalize_external_href(raw_url)
+    label = _clean_url_label(raw_url)
+    if not href or not label:
+        return ""
+    cls_attr = f' class="{escape(css_class)}"' if css_class else ""
+    return f'<a{cls_attr} href="{escape(href)}">{escape(label)}</a>'
+
+
+def _format_labeled_html(text: str) -> str:
+    """Format 'Topic Lead: description' with clean <strong> lead-in while preserving ATS plain text."""
+    clean = str(text or "").strip()
+    match = _LEAD_LABEL_RE.match(clean)
+    if match:
+        lead = match.group("lead").strip()
+        body = match.group("body").strip()
+        return f"<strong>{escape(lead)}:</strong> {escape(body)}"
+    return escape(clean)
 
 
 def render_ats_html(
@@ -589,22 +1093,59 @@ def render_ats_html(
     summary: str,
     selected_experiences: list[dict[str, Any]],
     selected_projects: list[dict[str, Any]],
+    ordered_skills: list[tuple[str, list[str]]] | None = None,
     language: str | None = None,
     document_title: str | None = None,
 ) -> str:
-    """Render a sober, single-column ATS-compliant 1-page A4 HTML resume."""
+    """Render an English-only, neutral dark-gray, single-column ATS 1-page A4 HTML resume."""
     lang_code = _resolve_language(master_cv, language=language)
     labels = _CV_LABELS[lang_code]
 
-    cand = master_cv.get("candidate", {})
+    skills_pairs: list[tuple[str, list[str]]] = (
+        ordered_skills
+        if ordered_skills is not None
+        else [
+            (str(cat), [str(i) for i in (items or []) if str(i).strip()])
+            for cat, items in (master_cv.get("skills_by_category") or {}).items()
+            if str(cat).strip()
+        ]
+    )
+
+    estimated_lines = estimate_cv_lines(
+        master_cv,
+        headline=headline,
+        summary=summary,
+        selected_experiences=selected_experiences,
+        selected_projects=selected_projects,
+        ordered_skills=skills_pairs,
+    )
+    style = _select_density_style(estimated_lines)
+
+    cand = master_cv.get("candidate", {}) or {}
     raw_full_name = str(cand.get("full_name") or "").strip() or labels["default_candidate"]
     full_name = escape(raw_full_name)
-    contact_parts = [
-        str(cand.get(k, "")).strip()
-        for k in ("location", "email", "phone", "linkedin", "github")
-        if str(cand.get(k, "")).strip()
-    ]
-    contact_line = _join_pipe(escape(part) for part in contact_parts)
+
+    contact_fragments: list[str] = []
+    loc_val = _normalize_english_metadata(str(cand.get("location") or "").strip())
+    phone_val = str(cand.get("phone") or "").strip()
+    email_val = str(cand.get("email") or "").strip()
+    linkedin_val = str(cand.get("linkedin") or "").strip()
+    github_val = str(cand.get("github") or "").strip()
+
+    if loc_val:
+        contact_fragments.append(escape(loc_val))
+    if phone_val:
+        contact_fragments.append(escape(phone_val))
+    if email_val:
+        contact_fragments.append(
+            f'<a href="mailto:{escape(email_val)}">{escape(email_val)}</a>'
+        )
+    if linkedin_val:
+        contact_fragments.append(_render_clickable_link(linkedin_val))
+    if github_val:
+        contact_fragments.append(_render_clickable_link(github_val))
+
+    contact_line = _join_pipe(contact_fragments)
 
     header_lines = [f"      <h1>{full_name}</h1>"]
     clean_headline = str(headline or "").strip()
@@ -617,7 +1158,7 @@ def render_ats_html(
     for exp in selected_experiences:
         role = str(exp.get("role", "")).strip()
         company = str(exp.get("company", "")).strip()
-        period = str(exp.get("period", "")).strip()
+        period = _normalize_english_metadata(str(exp.get("period", "")).strip())
         loc, modality = _split_location_and_modality(
             str(exp.get("location", "")),
             str(exp.get("modality", "")),
@@ -638,7 +1179,7 @@ def render_ats_html(
             meta_parts.append(f'<span class="entry-modality">{escape(modality)}</span>')
 
         bullets_html = "\n".join(
-            f"          <li>{escape(b['text'])}</li>" for b in exp["bullets"]
+            f"          <li>{_format_labeled_html(b['text'])}</li>" for b in exp["bullets"]
         )
         entry_lines: list[str] = []
         if title_parts:
@@ -656,28 +1197,39 @@ def render_ats_html(
     proj_blocks: list[str] = []
     for proj in selected_projects:
         name = str(proj.get("name", "")).strip()
-        link_or_label = str(
-            proj.get("link") or proj.get("url") or proj.get("label") or ""
-        ).strip()
-        period = str(proj.get("period", "")).strip()
+        raw_url = str(proj.get("url") or "").strip()
+        raw_link = str(proj.get("link") or "").strip()
+        raw_label = str(proj.get("label") or "").strip()
+        period = _normalize_english_metadata(str(proj.get("period", "")).strip())
         context = str(proj.get("context", "")).strip()
+
+        clickable_url = raw_url or (raw_link if _is_url_like(raw_link) else "")
+        inline_label = ""
+        if not clickable_url and (raw_link or raw_label):
+            inline_label = raw_link or raw_label
 
         title_parts = []
         if name:
             title_parts.append(f"<strong>{escape(name)}</strong>")
-        if link_or_label:
-            title_parts.append(f'<span class="entry-link">{escape(link_or_label)}</span>')
+        if inline_label:
+            title_parts.append(f'<span class="entry-link">{escape(inline_label)}</span>')
         if period:
             title_parts.append(f'<span class="period">{escape(period)}</span>')
 
+        meta_parts = []
+        if context:
+            meta_parts.append(escape(context))
+        if clickable_url:
+            meta_parts.append(_render_clickable_link(clickable_url, css_class="entry-link"))
+
         bullets_html = "\n".join(
-            f"          <li>{escape(b['text'])}</li>" for b in proj["bullets"]
+            f"          <li>{_format_labeled_html(b['text'])}</li>" for b in proj["bullets"]
         )
         entry_lines = []
         if title_parts:
             entry_lines.append(f'        <div class="entry-title">{_join_pipe(title_parts)}</div>')
-        if context:
-            entry_lines.append(f'        <div class="entry-meta">{escape(context)}</div>')
+        if meta_parts:
+            entry_lines.append(f'        <div class="entry-meta">{_join_pipe(meta_parts)}</div>')
         entry_lines.append(f"        <ul>\n{bullets_html}\n        </ul>")
 
         proj_blocks.append(
@@ -687,7 +1239,7 @@ def render_ats_html(
         )
 
     skills_items: list[str] = []
-    for category, items in master_cv.get("skills_by_category", {}).items():
+    for category, items in skills_pairs:
         joined = ", ".join(escape(str(i)) for i in items)
         skills_items.append(
             f"        <li><strong>{escape(str(category))}:</strong> {joined}</li>"
@@ -697,7 +1249,7 @@ def render_ats_html(
     for edu in master_cv.get("education", []):
         institution = str(edu.get("institution", "")).strip()
         degree = str(edu.get("degree", "")).strip()
-        period = str(edu.get("period", "")).strip()
+        period = _normalize_english_metadata(str(edu.get("period", "")).strip())
         loc, modality = _split_location_and_modality(
             str(edu.get("location", "")),
             str(edu.get("modality", "")),
@@ -724,7 +1276,7 @@ def render_ats_html(
         if meta_parts:
             entry_lines.append(f'        <div class="entry-meta">{_join_pipe(meta_parts)}</div>')
         if details:
-            entry_lines.append(f'        <div class="edu-details">{escape(details)}</div>')
+            entry_lines.append(f'        <div class="edu-details">{_format_labeled_html(details)}</div>')
 
         edu_blocks.append(
             '      <article class="entry">\n'
@@ -753,7 +1305,7 @@ def render_ats_html(
             certs_heading = labels["languages"]
             extras.append(f"        <li>{_join_pipe(langs)}</li>")
         certs_section = f"""    <section>
-      <h2>{certs_heading}</h2>
+      <h2>{escape(certs_heading)}</h2>
       <ul class="compact-list">
 {chr(10).join(extras)}
       </ul>
@@ -762,7 +1314,7 @@ def render_ats_html(
     projects_section = ""
     if proj_blocks:
         projects_section = f"""    <section>
-      <h2>{labels["projects"]}</h2>
+      <h2>{escape(labels["projects"])}</h2>
 {chr(10).join(proj_blocks)}
     </section>"""
 
@@ -778,6 +1330,7 @@ def render_ats_html(
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="career-ops-offer-id" content="{escape(offer_id)}">
+  <meta name="career-ops-density" content="{style.name}">
   <title>{title_text}</title>
   <style>
     @page {{
@@ -791,10 +1344,10 @@ def render_ats_html(
     }}
     body {{
       font-family: "Segoe UI", Arial, Helvetica, sans-serif;
-      color: #1a1a1a;
+      color: #18181b;
       background: #ffffff;
-      font-size: 9.1pt;
-      line-height: 1.3;
+      font-size: {style.body_font_pt}pt;
+      line-height: {style.line_height};
       max-width: 210mm;
       margin: 0 auto;
       padding: 10mm 12mm;
@@ -809,98 +1362,107 @@ def render_ats_html(
         print-color-adjust: exact;
       }}
     }}
+    a,
+    a:link,
+    a:visited,
+    a:hover,
+    a:active {{
+      color: inherit;
+      text-decoration: none;
+    }}
     header {{
       display: block;
-      border-bottom: 1.5px solid #1f2937;
-      padding-bottom: 5px;
-      margin-bottom: 7.5px;
+      border-bottom: 1.5px solid #262626;
+      padding-bottom: {style.header_pad_bottom_px}px;
+      margin-bottom: {style.header_margin_bottom_px}px;
     }}
     h1 {{
       display: block;
-      font-size: 15.2pt;
+      font-size: {style.h1_font_pt}pt;
       font-weight: 700;
       letter-spacing: 0.2px;
-      color: #111827;
+      color: #171717;
     }}
     .headline {{
       display: block;
-      font-size: 9.6pt;
+      font-size: {style.headline_font_pt}pt;
       font-weight: 600;
-      color: #374151;
+      color: #3f3f46;
       margin-top: 2px;
     }}
     .contact {{
       display: block;
-      font-size: 8.3pt;
-      color: #4b5563;
+      font-size: {style.contact_font_pt}pt;
+      color: #52525b;
       margin-top: 3px;
     }}
     section {{
       display: block;
-      margin-bottom: 7px;
+      margin-bottom: {style.section_margin_bottom_px}px;
       break-inside: avoid;
       page-break-inside: avoid;
     }}
     h2 {{
       display: block;
-      font-size: 9.4pt;
+      font-size: {style.h2_font_pt}pt;
       font-weight: 700;
       text-transform: uppercase;
       letter-spacing: 0.6px;
-      color: #111827;
-      border-bottom: 1px solid #d1d5db;
+      color: #18181b;
+      border-bottom: 1px solid #d4d4d8;
       padding-bottom: 2px;
-      margin-bottom: 4px;
+      margin-bottom: {style.h2_margin_bottom_px}px;
     }}
     .summary {{
       display: block;
       text-align: left;
-      color: #1f2937;
+      color: #27272a;
     }}
     .entry {{
       display: block;
-      margin-bottom: 4.5px;
+      margin-bottom: {style.entry_margin_bottom_px}px;
       break-inside: avoid;
       page-break-inside: avoid;
     }}
     .entry-title {{
       display: block;
-      font-size: 9.1pt;
-      color: #111827;
+      font-size: {style.entry_title_pt}pt;
+      color: #18181b;
       line-height: 1.28;
     }}
     .entry-org,
     .entry-degree,
     .entry-link {{
       font-weight: 600;
-      color: #1f2937;
+      color: #27272a;
     }}
     .entry-meta {{
       display: block;
-      font-size: 8.5pt;
-      color: #4b5563;
+      font-size: {style.entry_meta_pt}pt;
+      color: #52525b;
       margin-top: 1px;
       margin-bottom: 2.5px;
     }}
     .period {{
-      color: #4b5563;
+      color: #52525b;
     }}
     .sep {{
-      color: #6b7280;
+      color: #71717a;
       font-weight: 400;
     }}
     .edu-details {{
       display: block;
-      font-size: 8.6pt;
-      color: #374151;
-      margin-top: 1px;
+      font-size: {style.edu_details_pt}pt;
+      color: #27272a;
+      margin-top: 2px;
     }}
     ul {{
       margin-left: 16px;
       margin-top: 2px;
     }}
     li {{
-      margin-bottom: 1.8px;
+      margin-bottom: {style.li_margin_bottom_px}px;
+      color: #27272a;
     }}
     .compact-list {{
       list-style: none;
@@ -915,27 +1477,27 @@ def render_ats_html(
     </header>
 
     <section>
-      <h2>{labels["summary"]}</h2>
+      <h2>{escape(labels["summary"])}</h2>
       <p class="summary">{escape(summary)}</p>
     </section>
 
     <section>
-      <h2>{labels["experience"]}</h2>
+      <h2>{escape(labels["experience"])}</h2>
 {chr(10).join(exp_blocks)}
     </section>
 
 {projects_section}
 
     <section>
-      <h2>{labels["skills"]}</h2>
-      <ul class="compact-list">
-{chr(10).join(skills_items)}
-      </ul>
+      <h2>{escape(labels["education"])}</h2>
+{chr(10).join(edu_blocks)}
     </section>
 
     <section>
-      <h2>{labels["education"]}</h2>
-{chr(10).join(edu_blocks)}
+      <h2>{escape(labels["skills"])}</h2>
+      <ul class="compact-list">
+{chr(10).join(skills_items)}
+      </ul>
     </section>
 
 {certs_section}
@@ -957,13 +1519,8 @@ def select_verified_achievements_for_offer(
         return []
 
     active_budget = budget or CVPageBudget()
-    headlines = master_cv.get("headlines", {})
     summaries = master_cv.get("summaries", {})
-    headline = str(
-        headlines.get(result.primary_track)
-        or headlines.get("default")
-        or "Data & Analytics Analyst"
-    ).strip()
+    headline = adapt_deterministic_headline(master_cv, result)
     summary = str(
         summaries.get(result.primary_track)
         or summaries.get("default")
@@ -975,6 +1532,8 @@ def select_verified_achievements_for_offer(
         result,
         active_budget,
         base_chars,
+        headline=headline,
+        summary=summary,
     )
     selected: list[dict[str, Any]] = []
     for section in (*selected_exps, *selected_projs):
@@ -990,12 +1549,13 @@ def build_tailored_cv(
     budget: CVPageBudget | None = None,
     output_dir: Path | None = None,
     language: str | None = None,
+    headline_override: str | None = None,
     summary_override: str | None = None,
     bullet_overrides: dict[str, str] | None = None,
     pdf_exporter: PdfExporter | None = None,
     allow_discarded: bool = False,
 ) -> BuiltCV | None:
-    """Build a 1-page ATS HTML CV strictly from verified master_cv items (and optional PDF export).
+    """Build an English-only 1-page ATS HTML CV strictly from verified master_cv items (and optional PDF).
 
     Returns None for discarded offers (recommendation == DESCARTAR) unless allow_discarded=True.
     Writes outputs/cv/html/<stem>.html (and outputs/cv/<stem>.pdf when pdf_exporter is provided)
@@ -1005,14 +1565,9 @@ def build_tailored_cv(
         return None
 
     active_budget = budget or CVPageBudget()
-    headlines = master_cv.get("headlines", {})
     summaries = master_cv.get("summaries", {})
 
-    headline = str(
-        headlines.get(result.primary_track)
-        or headlines.get("default")
-        or "Data & Analytics Analyst"
-    ).strip()
+    headline = adapt_deterministic_headline(master_cv, result)
     summary = str(
         summaries.get(result.primary_track)
         or summaries.get("default")
@@ -1025,7 +1580,17 @@ def build_tailored_cv(
         result,
         active_budget,
         base_chars,
+        headline=headline,
+        summary=summary,
     )
+
+    # Apply guardrail-validated AI headline override while respecting 1-page budget
+    if headline_override and headline_override.strip():
+        candidate_headline = " ".join(headline_override.split()).strip()
+        delta = len(candidate_headline) - len(headline)
+        if len(candidate_headline) <= 130 and total_chars + delta <= active_budget.max_total_chars:
+            headline = candidate_headline
+            total_chars += delta
 
     # Apply guardrail-validated AI summary override while strictly respecting 1-page budget
     if summary_override and summary_override.strip():
@@ -1050,6 +1615,8 @@ def build_tailored_cv(
                         bullet["text"] = candidate_text
                         total_chars += delta
 
+    ordered_skills = order_skills_for_offer(master_cv.get("skills_by_category") or {}, result)
+
     if output_dir is not None:
         output_dir.mkdir(parents=True, exist_ok=True)
         (output_dir / "html").mkdir(parents=True, exist_ok=True)
@@ -1068,6 +1635,7 @@ def build_tailored_cv(
         summary=summary,
         selected_experiences=selected_exps,
         selected_projects=selected_projs,
+        ordered_skills=ordered_skills,
         language=language,
         document_title=cv_stem,
     )

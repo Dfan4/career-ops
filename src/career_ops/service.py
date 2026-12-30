@@ -133,6 +133,7 @@ def _run_cv_generation_pipeline(
         allow_discarded=allow_discarded,
     )
 
+    headline_override: str | None = None
     summary_override: str | None = None
     bullet_overrides: dict[str, str] | None = None
     if not use_ai:
@@ -153,6 +154,7 @@ def _run_cv_generation_pipeline(
         )
         result.ai_advisory = advisory
         if advisory.status == AI_STATUS_OK:
+            headline_override = advisory.tailored_headline
             summary_override = advisory.tailored_cv_summary
             bullet_overrides = advisory.tailored_bullets or None
 
@@ -169,6 +171,7 @@ def _run_cv_generation_pipeline(
         master_cv,
         budget=cv_budget,
         output_dir=paths.cv_dir,
+        headline_override=headline_override,
         summary_override=summary_override,
         bullet_overrides=bullet_overrides,
         pdf_exporter=active_pdf_exporter,

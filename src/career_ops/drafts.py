@@ -163,6 +163,13 @@ def render_draft_markdown(result: EvaluationResult) -> str:
 
     if adv is not None and adv.status == AI_STATUS_OK:
         lines.extend(["", "### Auditoría rápida de adaptación CV (IA)", ""])
+        if adv.tailored_headline:
+            lines.append(f"- **Titular adaptado (aplicado):** {adv.tailored_headline}")
+        else:
+            lines.append(
+                "- **Titular adaptado:** *(sin cambios IA; se conserva el titular determinista verificado)*"
+            )
+
         if adv.tailored_cv_summary:
             lines.append(f"- **Summary adaptado (aplicado):** {adv.tailored_cv_summary}")
         else:
