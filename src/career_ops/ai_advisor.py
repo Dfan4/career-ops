@@ -60,8 +60,9 @@ class TailoredBullet(BaseModel):
     )
     text: str = Field(
         description=(
-            "Reformulación concisa del logro al vocabulario de la oferta, "
-            "manteniendo exactamente los hechos, cifras y tecnologías verificadas."
+            "Reformulación 100% en inglés del logro alineada al vocabulario de la oferta, "
+            "conservando el prefijo temático ('Label: ...'), la profundidad técnica, "
+            "y exactamente los hechos, cifras y tecnologías verificadas."
         )
     )
 
@@ -101,15 +102,23 @@ class OfferAIInsights(BaseModel):
         default_factory=list,
         description="Pistas del anuncio para ayudar en dudas HITL (sin contradecir reglas duras).",
     )
+    tailored_headline: str = Field(
+        default="",
+        description=(
+            "Titular profesional 100% en inglés (máx. 110 caracteres, 2-3 pilares separados por ' · ') "
+            "adaptado con keywords reales de la oferta estrictamente respaldadas por el CV sanitizado, "
+            "sin añadir herramientas ni años de experiencia no verificados."
+        ),
+    )
     tailored_cv_summary: str = Field(
         description=(
-            "Resumen profesional adaptado al vocabulario de la oferta (2-3 frases) "
-            "sin añadir herramientas, empresas ni métricas no verificadas."
+            "Resumen profesional 100% en inglés (2-3 frases) adaptado al vocabulario de la oferta "
+            "sin añadir herramientas, empresas, años de experiencia ni métricas no verificadas."
         )
     )
     tailored_bullets: list[TailoredBullet] = Field(
         default_factory=list,
-        description="Logros verificados reformulados manteniendo sus IDs exactos.",
+        description="Logros verificados reformulados 100% en inglés manteniendo sus IDs exactos y detalle técnico.",
     )
     interview_prep: InterviewPrep
 
@@ -271,7 +280,7 @@ def sanitize_master_cv_for_llm(
         )
 
     payload: dict[str, Any] = {
-        "language": str(master_cv.get("language") or "en"),
+        "language": "en",
         "headlines": deepcopy(master_cv.get("headlines") or {}),
         "summaries": deepcopy(master_cv.get("summaries") or {}),
         "experiences": sanitized_experiences,
@@ -302,23 +311,41 @@ _EXTRA_TECH_CATALOG: dict[str, tuple[str, ...]] = {
     "Python": ("python",),
     "Pandas": ("pandas",),
     "NumPy": ("numpy",),
+    "SciPy": ("scipy",),
     "Power BI": ("power bi",),
+    "DAX": ("dax",),
+    "Power Query": ("power query",),
     "Power Automate": ("power automate",),
+    "Looker Studio": ("looker studio",),
+    "Looker": ("looker",),
     "Excel": ("excel",),
     "VBA": ("vba",),
     "Tableau": ("tableau",),
+    "Qlik": ("qlik", "qlik sense", "qlikview"),
+    "MicroStrategy": ("microstrategy",),
+    "Alteryx": ("alteryx",),
+    "UiPath": ("uipath",),
     "Databricks": ("databricks",),
     "Microsoft Fabric": ("microsoft fabric",),
     "Azure": ("azure",),
     "AWS": ("aws", "amazon web services"),
-    "GCP": ("gcp", "google cloud", "bigquery"),
+    "GCP": ("gcp", "google cloud"),
+    "BigQuery": ("bigquery",),
+    "Snowflake": ("snowflake",),
     "Redshift": ("redshift",),
+    "dbt": ("dbt",),
+    "Spark": ("spark", "pyspark"),
+    "Airflow": ("airflow", "apache airflow"),
     "Kafka": ("kafka", "apache kafka"),
+    "Docker": ("docker",),
+    "Kubernetes": ("kubernetes", "k8s"),
+    "Terraform": ("terraform",),
     "MongoDB": ("mongodb",),
     "Redis": ("redis",),
     "PyTorch": ("pytorch",),
     "TensorFlow": ("tensorflow",),
     "Scikit-Learn": ("scikit-learn", "sklearn"),
+    "Pydantic": ("pydantic",),
     "LangChain": ("langchain",),
     "FastAPI": ("fastapi",),
     "Django": ("django",),
@@ -326,12 +353,85 @@ _EXTRA_TECH_CATALOG: dict[str, tuple[str, ...]] = {
     "React": ("react",),
     "TypeScript": ("typescript",),
     "JavaScript": ("javascript",),
+    "Java": ("java",),
+    "Scala": ("scala",),
     "C++": ("c++",),
     "C#": ("c#",),
+    "SAP": ("sap", "sap bi", "sap bw"),
+    "SAS": ("sas", "sas enterprise"),
     "SPSS": ("spss",),
+    "Salesforce": ("salesforce",),
+    "Jira": ("jira",),
     "Confluence": ("confluence",),
     "Git": ("git",),
+    "GitHub Actions": ("github actions",),
 }
+
+_YEARS_EXPERIENCE_CLAIM_RE = re.compile(
+    r"\b(?:"
+    r"(?:over|more\s+than|at\s+least|m[aá]s\s+de)\s+)?"
+    r"(?:\d+\+?|\d+\s*[-–]\s*\d+|"
+    r"one|two|three|four|five|six|seven|eight|nine|ten|"
+    r"un|uno|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|"
+    r"several|multiple|varios)\s+"
+    r"(?:years?|yrs?|a[nñ]os?)\s+"
+    r"(?:of\s+(?:hands-on\s+|practical\s+|relevant\s+|professional\s+)?)?"
+    r"(?:experience|exp\.?|de\s+experiencia|working|in\b|en\b)",
+    re.IGNORECASE,
+)
+
+_SPANISH_CV_LEAK_TERMS: tuple[str, ...] = (
+    "experiencia",
+    "gestion",
+    "analisis",
+    "analista",
+    "herramientas",
+    "desarrollo",
+    "mediante",
+    "conocimientos",
+    "cuadros de mando",
+    "controles internos",
+    "control interno",
+    "automatizacion",
+    "riesgos",
+    "proteccion de datos",
+    "calidad del dato",
+    "gobierno del dato",
+    "cumplimiento",
+    "auditoria",
+    "proyectos",
+    "datos",
+    "banca",
+    "entorno",
+    "enfocado",
+    "orientado",
+    "modelado",
+    "segmentacion",
+    "validacion",
+    "pruebas unitarias",
+    "anios",
+    "anos",
+    "disene",
+    "implemente",
+    "desarrolle",
+    "construi",
+    "colabore",
+    "automatice",
+    "evalue",
+    "realice",
+    "reduciendo",
+    "mejorando",
+    "apoyando",
+    "para",
+    "segun",
+    "sobre",
+    "con",
+    "del",
+    "los",
+    "las",
+)
+
+_SPANISH_DIACRITIC_RE = re.compile(r"[áéíóúüñ¿¡]", re.IGNORECASE)
 
 _EMPLOYER_PREPOSITION_RE = re.compile(
     r"\b(?:en|at|for|para)\s+([A-ZÁÉÍÓÚÜÑ][A-Za-zÁÉÍÓÚÜÑ0-9&\-]+(?:\s+[A-ZÁÉÍÓÚÜÑ][A-Za-zÁÉÍÓÚÜÑ0-9&\-]+){0,2})"
@@ -613,6 +713,113 @@ def _find_unverified_company_in_bullet(
     return None
 
 
+def _collect_verified_proper_nouns(master_cv: dict[str, Any]) -> tuple[str, ...]:
+    nouns: list[str] = []
+    for edu in master_cv.get("education") or []:
+        if isinstance(edu, dict):
+            inst = str(edu.get("institution") or "").strip()
+            if inst:
+                nouns.append(inst)
+    for exp in master_cv.get("experiences") or []:
+        if isinstance(exp, dict):
+            comp = str(exp.get("company") or "").strip()
+            if comp:
+                nouns.append(comp)
+    return tuple(sorted(set(nouns), key=len, reverse=True))
+
+
+def _strip_proper_nouns(text: str, proper_nouns: tuple[str, ...]) -> str:
+    cleaned = str(text or "")
+    for noun in proper_nouns:
+        if len(noun) >= 3:
+            cleaned = re.sub(re.escape(noun), " ", cleaned, flags=re.IGNORECASE)
+    return cleaned
+
+
+def _contains_spanish_cv_leak(text: str, proper_nouns: tuple[str, ...] = ()) -> bool:
+    """Return True if generated CV text leaks Spanish prose/diacritics under the English-only policy."""
+    stripped = _strip_proper_nouns(text, proper_nouns)
+    if _SPANISH_DIACRITIC_RE.search(stripped):
+        return True
+    norm = normalize_text(stripped)
+    if not norm:
+        return False
+    hits = [term for term in _SPANISH_CV_LEAK_TERMS if _contains_boundary_term(norm, term)]
+    # Single strong Spanish domain/verb hit or >=2 function-word hits triggers rejection
+    strong_hits = [h for h in hits if h not in ("para", "con", "del", "los", "las", "sobre")]
+    return bool(strong_hits) or len(hits) >= 2
+
+
+def _find_unverified_years_claim(text: str, source_norm: str) -> str | None:
+    """Reject invented years-of-experience claims (numeric or spelled out) absent from verified source."""
+    for match in _YEARS_EXPERIENCE_CLAIM_RE.finditer(text or ""):
+        claim = match.group(0).strip()
+        norm_claim = normalize_text(claim)
+        if norm_claim and norm_claim not in source_norm:
+            return claim
+    return None
+
+
+def validate_ai_headline(
+    raw_headline: str | None,
+    *,
+    master_cv: dict[str, Any],
+    result: EvaluationResult,
+    profile: CandidateProfile | None = None,
+) -> tuple[str | None, list[str]]:
+    """Validate tailored_headline strictly against verified master_cv facts and English-only policy."""
+    warnings: list[str] = []
+    cleaned = " ".join(str(raw_headline or "").split()).strip()
+    if not cleaned:
+        return None, warnings
+
+    master_cv_norm = _build_master_cv_verified_corpus(master_cv)
+    master_cv_numbers = extract_normalized_numbers(master_cv_norm)
+    unverified_tech = _collect_unverified_technologies(master_cv_norm, result, profile=profile)
+    verified_companies, forbidden_companies = _build_verified_and_forbidden_companies(
+        master_cv, result, profile=profile
+    )
+    proper_nouns = _collect_verified_proper_nouns(master_cv)
+
+    issues: list[str] = []
+    if _contains_spanish_cv_leak(cleaned, proper_nouns):
+        issues.append("texto en español no permitido (política English-only)")
+
+    tech_hits = _find_unverified_technologies(cleaned, unverified_tech)
+    if tech_hits:
+        issues.append(f"tecnologías no verificadas ({', '.join(tech_hits)})")
+
+    years_claim = _find_unverified_years_claim(cleaned, master_cv_norm)
+    if years_claim:
+        issues.append(f"años de experiencia no verificados ('{years_claim}')")
+
+    headline_numbers = extract_normalized_numbers(cleaned)
+    extra_nums = sorted(headline_numbers - master_cv_numbers)
+    if extra_nums:
+        issues.append(f"cifras no verificadas ({', '.join(extra_nums)})")
+
+    bad_company = _find_unverified_company_in_bullet(
+        cleaned,
+        "",
+        verified_companies=verified_companies,
+        forbidden_companies=forbidden_companies,
+    )
+    if bad_company:
+        issues.append(f"empresa no verificada ('{bad_company}')")
+
+    if len(cleaned) > 125:
+        issues.append(f"longitud excesiva ({len(cleaned)} chars)")
+
+    if issues:
+        warnings.append(
+            f"Guardrail descartó tailored_headline por {', '.join(issues)}; "
+            "se conserva el titular determinista verificado."
+        )
+        return None, warnings
+
+    return cleaned, warnings
+
+
 def validate_ai_cv_adaptations(
     insights: OfferAIInsights,
     *,
@@ -621,7 +828,7 @@ def validate_ai_cv_adaptations(
     selected_achievements: list[dict[str, Any]],
     profile: CandidateProfile | None = None,
 ) -> tuple[str | None, dict[str, str], list[str]]:
-    """Validate tailored summary & bullets strictly against verified master_cv facts.
+    """Validate tailored summary & bullets strictly against verified master_cv facts (English-only).
 
     Returns (validated_summary_or_None, validated_bullet_overrides_by_id, guardrail_warnings).
     """
@@ -632,15 +839,23 @@ def validate_ai_cv_adaptations(
     verified_companies, forbidden_companies = _build_verified_and_forbidden_companies(
         master_cv, result, profile=profile
     )
+    proper_nouns = _collect_verified_proper_nouns(master_cv)
 
     # 1. Validate tailored_cv_summary
     validated_summary: str | None = None
     raw_summary = (insights.tailored_cv_summary or "").strip()
     if raw_summary:
         summary_issues: list[str] = []
+        if _contains_spanish_cv_leak(raw_summary, proper_nouns):
+            summary_issues.append("texto en español no permitido (política English-only)")
+
         tech_hits = _find_unverified_technologies(raw_summary, unverified_tech)
         if tech_hits:
             summary_issues.append(f"tecnologías no verificadas ({', '.join(tech_hits)})")
+
+        years_claim = _find_unverified_years_claim(raw_summary, master_cv_norm)
+        if years_claim:
+            summary_issues.append(f"años de experiencia no verificados ('{years_claim}')")
 
         summary_numbers = extract_normalized_numbers(raw_summary)
         extra_nums = sorted(summary_numbers - master_cv_numbers)
@@ -678,7 +893,11 @@ def validate_ai_cv_adaptations(
             continue
 
         orig_text = source_by_id[aid]
+        orig_norm = normalize_text(orig_text)
         issues: list[str] = []
+
+        if _contains_spanish_cv_leak(new_text, proper_nouns):
+            issues.append("texto en español no permitido (política English-only)")
 
         # Per-achievement metric check (with thousand-separator normalization)
         orig_nums = extract_normalized_numbers(orig_text)
@@ -686,6 +905,11 @@ def validate_ai_cv_adaptations(
         extra_nums = sorted(new_nums - orig_nums)
         if extra_nums:
             issues.append(f"métricas no presentes en el logro origen ({', '.join(extra_nums)})")
+
+        # Years-of-experience anti-invention check
+        years_claim = _find_unverified_years_claim(new_text, orig_norm)
+        if years_claim:
+            issues.append(f"años de experiencia no verificados ('{years_claim}')")
 
         # Unverified tech check
         tech_hits = _find_unverified_technologies(new_text, unverified_tech)
@@ -702,10 +926,14 @@ def validate_ai_cv_adaptations(
         if bad_company:
             issues.append(f"empresa no verificada ('{bad_company}')")
 
-        # Reasonable length guard to protect 1-page A4 budget
+        # Reasonable length guard: prevent overflow AND prevent destructive shortening
         max_len = max(int(len(orig_text) * 1.30), len(orig_text) + 50)
         if len(new_text) > max_len:
             issues.append(f"longitud inflada ({len(new_text)} > {max_len} chars)")
+        if len(orig_text) >= 90:
+            min_len = max(60, int(len(orig_text) * 0.65))
+            if len(new_text) < min_len:
+                issues.append(f"recorte excesivo ({len(new_text)} < {min_len} chars)")
 
         if issues:
             warnings.append(
@@ -737,15 +965,17 @@ class OfferAIAdvisor(Protocol):
         ...
 
 
-_SYSTEM_INSTRUCTION = """Eres un asistente técnico de candidaturas laborales (career-ops) con política estricta CERO ALUCINACIONES.
+_SYSTEM_INSTRUCTION = """Eres un asistente técnico de candidaturas laborales (career-ops) con política estricta CERO ALUCINACIONES y política de CV 100% EN INGLÉS (English-only).
 Reglas obligatorias:
 1. Recibes una oferta de empleo, el diagnóstico determinista de Python y un CV sanitizado (sin datos personales) con logros y skills verificados.
-2. NUNCA inventes experiencia laboral, empresas, fechas, tecnologías, herramientas ni métricas/cifras que no figuren en el CV sanitizado.
-3. En `tailored_bullets`, solo reformula los logros recibidos conservando su `achievement_id` exacto y EXACTAMENTE las mismas cifras/métricas y tecnologías verificadas del logro original. Si un logro ya encaja bien, haz ajustes mínimos de vocabulario.
-4. En `hitl_hints`, aporta citas breves y pistas del texto del anuncio para ayudar al humano, sin anular alertas rojas ni dudas obligatorias del motor determinista.
-5. En `interview_prep.form_answers`, genera entre 2 y 3 respuestas cortas (2-4 frases cada una), honestas y listas para copiar en formularios de aplicación.
-6. En `interview_prep.gap_defenses`, explica cómo defender honestamente los gaps reales apoyándote únicamente en logros o fundamentos verificados.
-7. Responde en el idioma del CV (`language` del JSON) para `tailored_cv_summary` y `tailored_bullets`, y en español claro para `semantic_summary`, `hitl_hints` e `interview_prep`."""
+2. NUNCA inventes experiencia laboral, años de experiencia (ej. '1 year', '2+ years', 'two years'), empresas, fechas, tecnologías, herramientas, certificaciones ni métricas/cifras que no figuren explícitamente en el CV sanitizado.
+3. POLÍTICA ENGLISH-ONLY ESTRICTA PARA EL CV: `tailored_headline`, `tailored_cv_summary` y `tailored_bullets` DEBEN redactarse SIEMPRE 100% en inglés profesional, INCLUSO cuando la oferta de empleo esté en español u otro idioma. Si la oferta está en español, adapta/traduce únicamente las keywords verificadas al equivalente profesional estándar en inglés, sin mezclar jamás palabras en español e inglés.
+4. En `tailored_headline`, genera un titular conciso (máx. 110 caracteres, 2-3 pilares separados por ' · ') priorizando las keywords reales de la oferta estrictamente respaldadas por el CV sanitizado.
+5. En `tailored_bullets`, reformula los logros recibidos conservando su `achievement_id` exacto, su prefijo temático ('Topic Lead: ...'), su nivel de detalle técnico (no los recortes ni empobrezcas) y EXACTAMENTE las mismas cifras/métricas y tecnologías verificadas del logro original.
+6. En `hitl_hints`, aporta citas breves y pistas del texto del anuncio para ayudar al humano, sin anular alertas rojas ni dudas obligatorias del motor determinista.
+7. En `interview_prep.form_answers`, genera entre 2 y 3 respuestas cortas (2-4 frases cada una), honestas y listas para copiar en formularios de aplicación.
+8. En `interview_prep.gap_defenses`, explica cómo defender honestamente los gaps reales apoyándote únicamente en logros o fundamentos verificados.
+9. Redacta `semantic_summary`, `hitl_hints` e `interview_prep` en español claro para la ficha de preparación interna del candidato."""
 
 
 _BLOCKED_FINISH_REASONS: frozenset[str] = frozenset(
@@ -1064,13 +1294,20 @@ class GeminiOfferAdvisor:
             if ans.question.strip() and ans.suggested_answer.strip()
         ][:3]
 
-        validated_summary, validated_bullets, guardrail_warnings = validate_ai_cv_adaptations(
+        validated_headline, headline_warnings = validate_ai_headline(
+            insights.tailored_headline,
+            master_cv=master_cv,
+            result=result,
+            profile=profile,
+        )
+        validated_summary, validated_bullets, body_warnings = validate_ai_cv_adaptations(
             insights,
             master_cv=master_cv,
             result=result,
             selected_achievements=selected_achievements,
             profile=profile,
         )
+        guardrail_warnings = [*headline_warnings, *body_warnings]
 
         return AIAdvisoryReport(
             status=AI_STATUS_OK,
@@ -1097,6 +1334,7 @@ class GeminiOfferAdvisor:
                 for h in insights.hitl_hints
                 if h.topic.strip() or h.guidance.strip()
             ],
+            tailored_headline=validated_headline,
             tailored_cv_summary=validated_summary,
             tailored_bullets=validated_bullets,
             interview_prep={

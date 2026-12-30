@@ -1,59 +1,60 @@
 {
   "schema_version": "1.0",
+  "language": "en",
   "candidate": {
     "full_name": "Alex Navarro Gómez",
-    "location": "Madrid, España",
-    "email": "alex.navarro.example@email.invalid",
+    "location": "Madrid, Spain",
     "phone": "+34 600 000 000",
-    "linkedin": "linkedin.com/in/alex-navarro-example",
-    "github": "github.com/alex-navarro-example"
+    "email": "alex.navarro.example@email.invalid",
+    "linkedin": "https://www.linkedin.com/in/alex-navarro-example",
+    "github": "https://github.com/alex-navarro-example"
   },
   "headlines": {
-    "data_bi": "Junior Data & BI Analyst | SQL · Python · Power BI",
-    "risk_audit": "Junior Risk & Data Analytics Analyst | Controles, SQL & Python",
-    "ai_consulting": "Junior Data & AI Analyst | Automatización, Python & Analytics",
-    "ops_automation": "Junior Operations & Automation Analyst | Python · SQL · Reporting",
-    "graduate": "Graduate Data, Risk & Analytics Analyst | SQL · Python · Power BI",
-    "default": "Junior Data, BI & Risk Analytics Analyst | SQL · Python · Power BI"
+    "data_bi": "Junior Data & BI Analyst · SQL · Python · Power BI",
+    "risk_audit": "Junior Risk & Data Analytics Analyst · Internal Controls · SQL & Python",
+    "ai_consulting": "Junior Data & Applied AI Analyst · Automation · Python & Analytics",
+    "ops_automation": "Junior Operations & Automation Analyst · Python · SQL · Reporting",
+    "graduate": "Economics & Analytics Graduate · Data, Risk & BI (SQL · Python · Power BI)",
+    "default": "Junior Data, BI & Risk Analytics Analyst · SQL · Python · Power BI"
   },
   "summaries": {
-    "data_bi": "Analista junior orientado a datos y Business Intelligence con experiencia práctica en SQL, Python y Power BI para transformar fuentes operativas en cuadros de mando fiables y automatizar reporting recurrente.",
-    "risk_audit": "Perfil analítico junior especializado en análisis de datos aplicado a gestión de riesgos, controles internos y auditoría basada en datos con SQL, Python y cuadros de mando ejecutivos.",
-    "ai_consulting": "Analista junior de datos e IA aplicada enfocado en estructuración de pipelines, automatización de procesos y prototipado de soluciones analíticas reproducibles con Python y SQL.",
-    "ops_automation": "Analista de operaciones y automatización con experiencia eliminando tareas manuales mediante Python, SQL y flujos de reporting automatizados con impacto directo en calidad y tiempos.",
-    "graduate": "Recién graduado con base cuantitativa y experiencia práctica en analítica de datos, BI, gestión de riesgos y automatización en entornos multidisciplinares.",
-    "default": "Analista junior de datos con experiencia en SQL, Python, Power BI y automatización de reporting, enfocado en aportar rigor analítico y soluciones medibles."
+    "data_bi": "Data-oriented junior analyst with hands-on experience in SQL, Python, and Power BI transforming operational sources into reliable executive dashboards and automated reporting workflows.",
+    "risk_audit": "Analytical junior profile specialized in data-driven risk management, internal controls, and audit support using SQL, Python, and executive KRI dashboards.",
+    "ai_consulting": "Junior data and applied AI analyst focused on modular pipelines, workflow automation, and reproducible analytical prototypes using Python, SQL, and structured API outputs.",
+    "ops_automation": "Operations and automation analyst with experience eliminating manual reporting tasks through Python, SQL, and automated validation workflows with direct impact on data quality.",
+    "graduate": "Quantitative graduate with hands-on experience across data analytics, Business Intelligence, risk controls, and process automation in multidisciplinary teams.",
+    "default": "Junior data analyst with experience in SQL, Python, Power BI, and reporting automation, focused on analytical rigor and measurable business outcomes."
   },
   "experiences": [
     {
       "id": "exp_bi_intern",
-      "role": "Junior Data & BI Analyst (Prácticas)",
-      "company": "Iberia Retail Group (Ficticia)",
-      "location": "Madrid (Híbrido)",
-      "period": "Feb 2025 – Oct 2025",
+      "role": "Junior Data & BI Analyst (Intern)",
+      "company": "Iberia Retail Group (Fictional)",
+      "location": "Madrid, Spain (Hybrid)",
+      "period": "February 2025 – October 2025",
       "achievements": [
         {
           "id": "exp_bi_1",
-          "text": "Diseñé 6 cuadros de mando ejecutivos en Power BI (DAX y Power Query) para seguimiento semanal de KPIs comerciales y de margen, reduciendo el tiempo de preparación en un 65%.",
+          "text": "Executive BI Dashboards: Designed 6 executive Power BI dashboards (DAX and Power Query) for weekly commercial and margin KPI monitoring, reducing preparation time by 65%.",
           "tags": ["power bi", "dax", "power query", "kpi", "kpis", "reporting", "dashboards", "bi", "business intelligence"],
           "priority": 10
         },
         {
           "id": "exp_bi_2",
-          "text": "Desarrollé consultas SQL (PostgreSQL) y scripts en Python (pandas) para consolidar 12 fuentes diarias, mejorando la calidad del dato y reduciendo incidencias de conciliación en un 40%.",
+          "text": "SQL & Python Consolidation: Built SQL (PostgreSQL) queries and Python (pandas) scripts to consolidate 12 daily sources, improving data quality and reducing reconciliation incidents by 40%.",
           "tags": ["sql", "postgresql", "python", "pandas", "etl", "data quality", "calidad del dato", "data analyst"],
           "priority": 10
         },
         {
           "id": "exp_bi_3",
-          "text": "Automaticé la generación y distribución de informes mensuales de rendimiento operativo en Excel y Power Automate, ahorrando 8 horas semanales al equipo de negocio.",
+          "text": "Reporting Automation: Automated monthly operational performance reporting and distribution using Excel and Power Automate, saving 8 hours per week for business stakeholders.",
           "tags": ["automatizacion", "automation", "excel", "power automate", "operations", "reporting"],
           "priority": 8
         },
         {
           "id": "exp_bi_4",
-          "text": "Colaboré con áreas de finanzas y operaciones para definir diccionarios de métricas y controles automáticos de validación previa a cierre de reporting.",
-          "tags": ["kpis", "controles internos", "control interno", "data quality", "reporting", "operations"],
+          "text": "Metric Governance: Partnered with Finance and Operations teams to define KPI dictionaries and automated pre-close validation controls.",
+          "tags": ["kpis", "controles internos", "control interno", "internal controls", "data quality", "reporting", "operations"],
           "priority": 7
         }
       ]
@@ -61,32 +62,32 @@
     {
       "id": "exp_risk_trainee",
       "role": "Risk & Operations Analytics Trainee",
-      "company": "Finanzas Norte S.A. (Ficticia)",
-      "location": "Madrid",
-      "period": "Jun 2024 – Ene 2025",
+      "company": "North Finance S.A. (Fictional)",
+      "location": "Madrid, Spain",
+      "period": "June 2024 – January 2025",
       "achievements": [
         {
           "id": "exp_risk_1",
-          "text": "Implementé pruebas analíticas automatizadas en SQL y Python sobre 150.000 registros operativos para detectar anomalías y brechas de control interno.",
-          "tags": ["risk", "risk analytics", "business risk", "risk audit", "controles internos", "sql", "python", "data quality"],
+          "text": "Automated Risk Testing: Implemented automated analytical controls in SQL and Python across 150,000 operational records to detect anomalies and internal control gaps.",
+          "tags": ["risk", "riesgos", "risk analytics", "business risk", "risk audit", "controles internos", "internal controls", "sql", "python", "data quality"],
           "priority": 10
         },
         {
           "id": "exp_risk_2",
-          "text": "Construí un panel de seguimiento de indicadores clave de riesgo (KRIs) y SLA operativos, facilitando la priorización semanal de incidencias con responsables de proceso.",
-          "tags": ["risk", "risk analytics", "business risk", "kpi", "reporting", "dashboards", "operations"],
+          "text": "KRI & SLA Monitoring: Built a Key Risk Indicator (KRI) and operational SLA monitoring dashboard supporting weekly incident prioritization with process owners.",
+          "tags": ["risk", "risk analytics", "business risk", "kpi", "kri", "kris", "reporting", "dashboards", "operations"],
           "priority": 9
         },
         {
           "id": "exp_risk_3",
-          "text": "Documenté flujos de procesos críticos y elaboré matrices de riesgos y controles, reduciendo los hallazgos repetitivos en revisiones internas.",
-          "tags": ["risk audit", "business risk", "controles internos", "control interno", "operations"],
+          "text": "Risk & Control Matrices: Documented critical process workflows and maintained risk and control matrices, reducing recurring findings during internal reviews.",
+          "tags": ["risk audit", "business risk", "controles internos", "control interno", "internal controls", "operations"],
           "priority": 8
         },
         {
           "id": "exp_risk_4",
-          "text": "Desarrollé modelos exploratorios en Excel y Python para estimar escenarios de sensibilidad en volumen operativo y capacidad de respuesta.",
-          "tags": ["excel", "python", "estadistica", "forecasting", "risk analytics"],
+          "text": "Sensitivity Modeling: Developed exploratory models in Excel and Python to estimate operational volume sensitivity and response capacity scenarios.",
+          "tags": ["excel", "python", "estadistica", "statistics", "forecasting", "risk analytics"],
           "priority": 7
         }
       ]
@@ -95,64 +96,79 @@
   "projects": [
     {
       "id": "proj_kpi_etl",
-      "name": "Pipeline Analítico de KPIs & Calidad del Dato",
-      "context": "Proyecto propio · Python, SQL, Power BI",
+      "name": "KPI & Data Quality Analytics Pipeline",
+      "context": "Python, PostgreSQL, SQL, Power BI, pytest",
+      "url": "https://github.com/alex-navarro-example/kpi-etl-pipeline",
       "period": "2025",
       "achievements": [
         {
           "id": "proj_kpi_1",
-          "text": "Creé un pipeline ETL reproducible en Python y SQL con validaciones automáticas de esquema, nulos y duplicados y exportación directa a un modelo estrella en Power BI.",
-          "tags": ["python", "sql", "etl", "data quality", "power bi", "git", "modelado de datos"],
+          "text": "Reproducible ETL & Star Schema: Created a reproducible Python and SQL ETL pipeline with automated schema, null, and duplicate checks feeding a Power BI star-schema model.",
+          "tags": ["python", "sql", "etl", "data quality", "power bi", "git", "modelado de datos", "data modeling"],
           "priority": 9
         },
         {
           "id": "proj_kpi_2",
-          "text": "Incorporé pruebas unitarias automatizadas con pytest y control de versiones en Git para asegurar trazabilidad completa de métricas.",
-          "tags": ["python", "git", "automatizacion", "data quality"],
+          "text": "Automated Testing & Version Control: Added automated pytest unit tests and Git version control to guarantee end-to-end metric traceability.",
+          "tags": ["python", "git", "pytest", "automatizacion", "automation", "data quality"],
           "priority": 7
         }
       ]
     },
     {
       "id": "proj_ai_ops",
-      "name": "Asistente Determinista de Clasificación y Automatización Documental",
-      "context": "Proyecto propio · Python, APIs, GenAI",
+      "name": "Deterministic Document Classification & Automation Assistant",
+      "context": "Python, REST APIs, GenAI, pytest",
+      "url": "https://github.com/alex-navarro-example/ai-document-assistant",
       "period": "2026",
       "achievements": [
         {
           "id": "proj_ai_1",
-          "text": "Diseñé una arquitectura modular en Python para ingesta, normalización y puntuación determinista de documentos estructurados con trazabilidad auditable.",
-          "tags": ["python", "automatizacion", "ai", "genai", "llm", "data consultant", "git"],
+          "text": "Modular Python Architecture: Designed a modular Python architecture for structured document ingestion, normalization, and deterministic scoring with auditable traceability.",
+          "tags": ["python", "automatizacion", "automation", "ai", "genai", "llm", "data consultant", "git"],
           "priority": 9
         },
         {
           "id": "proj_ai_2",
-          "text": "Integré extracción mediante APIs REST y validación basada en reglas para reducir revisión manual repetitiva manteniendo control humano en decisiones clave.",
-          "tags": ["apis", "python", "automatizacion", "operations", "genai", "ai"],
+          "text": "API Extraction & Human-in-the-Loop: Integrated REST API extraction and rule-based validation to cut repetitive manual review while preserving human oversight on key decisions.",
+          "tags": ["apis", "api", "python", "automatizacion", "automation", "operations", "genai", "ai"],
           "priority": 8
         }
       ]
     }
   ],
-  "skills_by_category": {
-    "Datos & Lenguajes": ["SQL (PostgreSQL, SQL Server)", "Python (pandas, numpy, pytest)", "Excel Avanzado (Power Query, VBA)"],
-    "BI & Visualización": ["Power BI (DAX, Modelado Estrella)", "Tableau (básico)", "Diseño de KPIs y Reporting"],
-    "Riesgos & Automatización": ["Análisis de Riesgos y Controles (KRI)", "Power Automate", "ETL y Calidad del Dato", "Git / APIs REST"]
-  },
   "education": [
     {
-      "degree": "Grado en Administración y Dirección de Empresas + Analítica de Datos",
-      "institution": "Universidad Pública de Madrid (Ficticia)",
-      "period": "2020 – 2024",
-      "details": "Mención en Métodos Cuantitativos y Estadística Aplicada."
+      "degree": "B.Sc. in Business Administration & Data Analytics",
+      "institution": "Public University of Madrid (Fictional)",
+      "period": "September 2020 – June 2024",
+      "details": "Specialization in Quantitative Methods and Applied Statistics."
     }
   ],
+  "skills_by_category": {
+    "Data & Programming": [
+      "SQL (PostgreSQL, SQL Server)",
+      "Python (pandas, numpy, pytest)",
+      "Advanced Excel (Power Query, VBA)"
+    ],
+    "BI & Visualization": [
+      "Power BI (DAX, Star Schema)",
+      "Tableau (basic)",
+      "KPI Design & Reporting"
+    ],
+    "Risk & Automation": [
+      "Risk & Control Analytics (KRI)",
+      "Power Automate",
+      "ETL & Data Quality",
+      "Git & REST APIs"
+    ]
+  },
   "certifications": [
     "Microsoft Certified: Power BI Data Analyst Associate (PL-300)",
     "SQL & Data Modeling Specialization"
   ],
   "languages": [
-    "Español — Nativo",
-    "Inglés — C1 (Avanzado profesional)"
+    "Spanish: Native",
+    "English: C1 (Advanced Professional Proficiency)"
   ]
 }

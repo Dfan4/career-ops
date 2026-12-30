@@ -77,20 +77,20 @@ controles internos, KRIs, gestión de riesgos y reporting.
     assert all(text in verified for text in selected_texts)
 
     # Risk bullets must be prioritized for a Risk Audit offer
-    assert any("control interno" in t.lower() or "kris" in t.lower() for t in selected_texts)
+    assert any("internal control" in t.lower() or "kri" in t.lower() for t in selected_texts)
 
-    # Verify ATS single-column A4 HTML print structure (default English headings)
+    # Verify ATS single-column A4 HTML print structure (strictly English headings)
     html = built.html_path.read_text(encoding="utf-8")
     assert "@page" in html
     assert "size: A4;" in html
     assert result.offer.offer_id in html
     assert '<html lang="en">' in html
     assert "<h2>Professional Summary</h2>" in html
-    assert "<h2>Experience</h2>" in html
-    assert "<h2>Relevant Projects</h2>" in html
-    assert "<h2>Technical Skills</h2>" in html
+    assert "<h2>Professional Experience</h2>" in html
+    assert "<h2>Featured Projects</h2>" in html
+    assert "<h2>Technical &amp; Business Skills</h2>" in html
     assert "<h2>Education</h2>" in html
-    assert "<h2>Certifications & Languages</h2>" in html
+    assert "<h2>Certifications &amp; Languages</h2>" in html
     assert "<strong>Certifications:</strong>" in html
     assert "<strong>Languages:</strong>" in html
 
@@ -115,62 +115,64 @@ controles internos, KRIs, gestión de riesgos y reporting.
     assert built_en is not None
     assert '<html lang="en">' in built_en.html_content
     assert "<h2>Languages</h2>" in built_en.html_content
-    assert "Certifications & Languages" not in built_en.html_content
+    assert "Certifications &amp; Languages" not in built_en.html_content
     assert "Certifications:" not in built_en.html_content
 
-    built_es = build_tailored_cv(result, cv_no_certs, language="es")
-    assert built_es is not None
-    assert '<html lang="es">' in built_es.html_content
-    assert "<h2>Idiomas</h2>" in built_es.html_content
-    assert "Certificaciones e Idiomas" not in built_es.html_content
-    assert "Certificaciones:" not in built_es.html_content
+    # Even if language="es" is passed, English-only policy keeps all headings in English
+    built_forced_en = build_tailored_cv(result, cv_no_certs, language="es")
+    assert built_forced_en is not None
+    assert '<html lang="en">' in built_forced_en.html_content
+    assert "<h2>Languages</h2>" in built_forced_en.html_content
+    assert "<h2>Idiomas</h2>" not in built_forced_en.html_content
 
 
-def test_cv_builder_language_es_master_cv_param_and_english_fallback(
+def test_cv_builder_enforces_english_only_even_for_spanish_offer_and_es_language_flag(
     sample_profile: CandidateProfile, sample_master_cv: dict
 ) -> None:
     raw = """---
-title: Business Risk / Risk Audit Analyst
-company: BBVA
+title: Analista de Riesgos y Control Interno
+company: Santander
 location: Madrid
 modality: Híbrido
 ---
-0-2 años en Madrid híbrido. Buscamos Business Risk & Risk Audit Analyst con SQL, Python,
-controles internos, KRIs, gestión de riesgos y reporting.
+0-2 años en Madrid modalidad híbrida. Buscamos Analista de Riesgos con SQL, Python,
+controles internos, auditoría, cuadros de mando, protección de datos y reporting.
 """
     result = score_offer(parse_offer(OfferInput(raw_text=raw)), sample_profile)
 
-    # Read "language": "es" from master_cv
-    cv_es = deepcopy(sample_master_cv)
-    cv_es["language"] = "es"
-    built_es = build_tailored_cv(result, cv_es)
-    assert built_es is not None
-    html_es = built_es.html_content
-    assert '<html lang="es">' in html_es
-    assert "<h2>Perfil Profesional</h2>" in html_es
-    assert "<h2>Experiencia</h2>" in html_es
-    assert "<h2>Proyectos Relevantes</h2>" in html_es
-    assert "<h2>Skills Técnicas</h2>" in html_es
-    assert "<h2>Educación</h2>" in html_es
-    assert "<h2>Certificaciones e Idiomas</h2>" in html_es
-    assert "<strong>Certificaciones:</strong>" in html_es
-    assert "<strong>Idiomas:</strong>" in html_es
+    cv_es_meta = deepcopy(sample_master_cv)
+    cv_es_meta["language"] = "es"
+    cv_es_meta["candidate"]["location"] = "Madrid, España"
+    cv_es_meta["experiences"][0]["period"] = "Marzo 2026 – Actualidad"
+    cv_es_meta["experiences"][0]["location"] = "Madrid, España (Híbrido)"
 
-    # Explicit language parameter overrides master_cv["language"]
-    built_override_en = build_tailored_cv(result, cv_es, language="en")
-    assert built_override_en is not None
-    assert '<html lang="en">' in built_override_en.html_content
-    assert "<h2>Professional Summary</h2>" in built_override_en.html_content
+    built = build_tailored_cv(result, cv_es_meta, language="es")
+    assert built is not None
+    html = built.html_content
+    assert '<html lang="en">' in html
+    assert "<h2>Professional Summary</h2>" in html
+    assert "<h2>Professional Experience</h2>" in html
+    assert "<h2>Featured Projects</h2>" in html
+    assert "<h2>Education</h2>" in html
+    assert "<h2>Technical &amp; Business Skills</h2>" in html
+    assert "<h2>Certifications &amp; Languages</h2>" in html
+    assert "March 2026 – Present" in html
+    assert "Madrid, Spain" in html
+    assert "Hybrid" in html
+    for forbidden_es in (
+        "<h2>Perfil Profesional</h2>",
+        "<h2>Experiencia</h2>",
+        "<h2>Proyectos Relevantes</h2>",
+        "<h2>Skills Técnicas</h2>",
+        "<h2>Educación</h2>",
+        "<h2>Idiomas</h2>",
+        "Actualidad",
+        "Híbrido",
+        "Madrid, España",
+    ):
+        assert forbidden_es not in html
 
-    # Unsupported language falls back to "en"
-    cv_unknown = deepcopy(sample_master_cv)
-    cv_unknown["language"] = "fr"
-    built_fallback = build_tailored_cv(result, cv_unknown)
-    assert built_fallback is not None
-    assert '<html lang="en">' in built_fallback.html_content
-    assert "<h2>Professional Summary</h2>" in built_fallback.html_content
-
-    # Default candidate fallback text respects selected language
+    # Default candidate fallback text is also strictly English
     minimal_en = render_ats_html(
         {},
         offer_id="test-offer",
@@ -178,21 +180,10 @@ controles internos, KRIs, gestión de riesgos y reporting.
         summary="Summary",
         selected_experiences=[],
         selected_projects=[],
+        language="es",
     )
     assert "<title>CV — Candidate (test-offer)</title>" in minimal_en
     assert "<h1>Candidate</h1>" in minimal_en
-
-    minimal_es = render_ats_html(
-        {},
-        offer_id="test-offer",
-        headline="Analista",
-        summary="Resumen",
-        selected_experiences=[],
-        selected_projects=[],
-        language="es",
-    )
-    assert "<title>CV — Candidato (test-offer)</title>" in minimal_es
-    assert "<h1>Candidato</h1>" in minimal_es
 
 
 def test_cv_builder_returns_none_for_discarded_offer(
@@ -543,7 +534,7 @@ def test_render_ats_html_block_flow_separators_no_flex_concatenation_or_company_
     assert "Global Risk Management Intern | Acme Bank" in entry_titles
     assert "Mar 2026 – Present | Madrid, Spain | Hybrid" in entry_metas
     assert "Junior Data Analyst | North Finance S.A." in entry_titles
-    assert "Jun 2024 – Ene 2025 | Madrid | Remote" in entry_metas
+    assert "Jun 2024 – Jan 2025 | Madrid | Remote" in entry_metas
 
     # Company must NEVER share the location line with an em-dash or appear in entry-meta
     for company in ("Acme Bank", "North Finance S.A."):
@@ -595,20 +586,304 @@ controles internos, KRIs, gestión de riesgos y reporting.
     entry_titles = [text for _, cls, text in blocks if cls == "entry-title"]
     entry_metas = [text for _, cls, text in blocks if cls == "entry-meta"]
 
-    # Experience from sample_master_cv has "Madrid (Híbrido)" split into "Madrid | Híbrido"
-    assert any("Iberia Retail Group (Ficticia)" in t and " | " in t for t in entry_titles)
-    assert any("Feb 2025 – Oct 2025 | Madrid | Híbrido" == m for m in entry_metas)
-    assert "Iberia Retail Group (Ficticia) —" not in html
-    assert "Finanzas Norte S.A. (Ficticia) —" not in html
+    # Experience from sample_master_cv has "Madrid, Spain (Hybrid)" split into "Madrid, Spain | Hybrid"
+    assert any("Iberia Retail Group (Fictional)" in t and " | " in t for t in entry_titles)
+    assert any("February 2025 – October 2025 | Madrid, Spain | Hybrid" == m for m in entry_metas)
+    assert "Iberia Retail Group (Fictional) —" not in html
+    assert "North Finance S.A. (Fictional) —" not in html
 
     # Education uses <Institution> | <Degree>
     assert (
-        "Universidad Pública de Madrid (Ficticia) | "
-        "Grado en Administración y Dirección de Empresas + Analítica de Datos"
+        "Public University of Madrid (Fictional) | "
+        "B.Sc. in Business Administration & Data Analytics"
     ) in entry_titles
-    assert "2020 – 2024" in entry_metas
+    assert "September 2020 – June 2024" in entry_metas
 
     # Projects separate name and year with real '|'
     assert any(" | 2025" in t or " | 2026" in t for t in entry_titles)
     for line in (*entry_titles, *entry_metas):
         assert not re.search(r"[^\s|–\-](?:19|20)\d{2}\b", line), f"Glued year in: '{line}'"
+
+
+def test_dynamic_reordering_of_bullets_projects_and_skills_across_distinct_offers(
+    sample_profile: CandidateProfile,
+) -> None:
+    rich_cv = {
+        "schema_version": "1.0",
+        "language": "en",
+        "candidate": {
+            "full_name": "Jordan Vega",
+            "location": "Madrid, Spain",
+            "phone": "+34 600 111 222",
+            "email": "jordan.vega@example.invalid",
+            "linkedin": "https://www.linkedin.com/in/jordan-vega-example",
+            "github": "https://github.com/jordan-vega-example",
+        },
+        "headlines": {
+            "data_bi": "Data Analytics & BI (Python, SQL, Power BI) · Risk & Control Management",
+            "risk_audit": "Risk & Control Management · Data Analytics (Python, SQL) · Applied AI",
+            "ai_consulting": "Applied AI & LLM Workflows · Data Analytics (Python, SQL) · Risk Governance",
+            "default": "Risk & Control Management · Data Analytics (Python, SQL) · Applied AI",
+        },
+        "summaries": {
+            "default": "Economics graduate with banking risk, Python/SQL analytics, BI dashboards, and applied AI project experience.",
+        },
+        "experiences": [
+            {
+                "id": "exp_bank",
+                "role": "Strategy & Portfolio Management Intern",
+                "company": "Global Bank",
+                "location": "Madrid, Spain",
+                "period": "March 2026 – Present",
+                "achievements": [
+                    {
+                        "id": "ach_ml",
+                        "text": "People Analytics & Machine Learning: Built Python K-Means clustering on SQL extracts from corporate cloud environment (AWS) across 7,000 employees.",
+                        "tags": ["python", "sql", "machine learning", "k-means", "people analytics", "aws"],
+                        "priority": 10,
+                    },
+                    {
+                        "id": "ach_bi",
+                        "text": "Data Analysis & Global Metrics: Managed Looker Studio dashboards monitoring 7,000 employees across >10 geographies and FTE metrics.",
+                        "tags": ["looker studio", "dashboards", "bi", "reporting", "kpi", "people analytics"],
+                        "priority": 10,
+                    },
+                    {
+                        "id": "ach_risk",
+                        "text": "Risk Audit & Control: Executed Basel Committee (BCBS) control reviews supporting RCA risk and mitigation inventories.",
+                        "tags": ["risk", "risk audit", "rca", "bcbs", "internal controls", "compliance"],
+                        "priority": 10,
+                    },
+                    {
+                        "id": "ach_gov",
+                        "text": "Regulatory Compliance & Data Governance: Evaluated operational process alignment with Personal Data Protection regulations.",
+                        "tags": ["compliance", "data governance", "data privacy", "gdpr", "regulatory"],
+                        "priority": 9,
+                    },
+                ],
+            }
+        ],
+        "projects": [
+            {
+                "id": "proj_bi",
+                "name": "Bank Marketing Analytics — Commercial Optimization & Banking BI",
+                "context": "Python, PostgreSQL, Power BI (DAX), pytest",
+                "url": "https://github.com/jordan-vega-example/bank-marketing-analytics",
+                "period": "2026",
+                "achievements": [
+                    {
+                        "id": "p_bi_1",
+                        "text": "Commercial Optimization: Analyzed 41,188 banking campaigns with Ex-Ante vs. Ex-Post diagnostics (75.87% non-converting hours).",
+                        "tags": ["banking", "analytics", "kpi", "reporting", "data analyst"],
+                        "priority": 10,
+                    },
+                    {
+                        "id": "p_bi_2",
+                        "text": "BI & SQL Stack: Built PostgreSQL star schema (4 SQL views) and executive Power BI dashboard with 10 DAX measures.",
+                        "tags": ["power bi", "dax", "bi", "dashboards", "sql", "postgresql", "python"],
+                        "priority": 10,
+                    },
+                ],
+            },
+            {
+                "id": "proj_ai_gov",
+                "name": "Financial Knowledge Assistant — EU AI Act Pre-Triage",
+                "context": "Python, Pydantic v2, Gemini API, GitHub Actions",
+                "url": "https://github.com/jordan-vega-example/financial-knowledge-assistant",
+                "period": "2026",
+                "achievements": [
+                    {
+                        "id": "p_ai_1",
+                        "text": "EU AI Act Pre-Triage: Built Python assistant for Regulation (EU) 2024/1689 pre-triage using Pydantic v2 and Structured Outputs.",
+                        "tags": ["eu ai act", "ai governance", "genai", "llm", "compliance", "risk", "python"],
+                        "priority": 10,
+                    },
+                    {
+                        "id": "p_ai_2",
+                        "text": "Reliability & Testing: Implemented bounded retries, log sanitization, and 79 offline mock tests with CI.",
+                        "tags": ["pytest", "ci/cd", "audit", "governance", "data privacy", "python"],
+                        "priority": 9,
+                    },
+                ],
+            },
+            {
+                "id": "proj_auto",
+                "name": "career-ops — Automated Workflow Pipeline",
+                "context": "Python, Telegram Bot API, Headless Chrome, pytest",
+                "period": "2026",
+                "achievements": [
+                    {
+                        "id": "p_auto_1",
+                        "text": "Workflow Automation: Built modular Python pipeline with Telegram Bot interface and headless Chrome PDF generation.",
+                        "tags": ["automation", "workflows", "telegram", "python", "operations"],
+                        "priority": 9,
+                    }
+                ],
+            },
+        ],
+        "education": [
+            {
+                "degree": "B.Sc. in Economics",
+                "institution": "Universidad Autónoma de Madrid (UAM)",
+                "period": "September 2022 – June 2026",
+                "details": "Undergraduate Thesis — Alphabet (Google) Analysis: Quantitative DCF valuation and AI risk assessment.",
+            }
+        ],
+        "skills_by_category": {
+            "Data & Programming": ["Python (Pandas, scikit-learn, SciPy, pytest)", "SQL (PostgreSQL)", "Advanced Excel", "CI/CD (GitHub Actions)"],
+            "BI & Cloud": ["Power BI (DAX)", "Looker Studio", "Corporate cloud environment (AWS)"],
+            "Applied AI & Automation": ["API and LLM integration (Gemini API, Pydantic v2)", "AI governance (EU AI Act)", "Human-in-the-Loop workflows"],
+            "Risk & Regulation": ["Control reviews (RCA)", "BCBS standards", "Personal Data Protection & Privacy", "Data Governance"],
+        },
+        "certifications": [],
+        "languages": ["Spanish: Native", "English: C1 (Cambridge English: Advanced, 2025)"],
+    }
+
+    bi_offer = score_offer(
+        parse_offer(
+            OfferInput(
+                raw_text="""---
+title: Business Intelligence & People Analytics Analyst
+company: Santander
+location: Madrid
+modality: Hybrid
+---
+0-2 years in Madrid hybrid. Looking for a BI & People Analytics Analyst skilled in Power BI (DAX),
+Looker Studio dashboards, SQL, PostgreSQL, Python, and K-Means segmentation.
+"""
+            )
+        ),
+        sample_profile,
+    )
+    risk_ai_offer = score_offer(
+        parse_offer(
+            OfferInput(
+                raw_text="""---
+title: Risk Audit & AI Governance Analyst
+company: Santander
+location: Madrid
+modality: Hybrid
+---
+0-2 years in Madrid hybrid. Looking for Risk Audit & AI Governance Analyst with Basel BCBS compliance,
+RCA internal controls, Personal Data Protection, EU AI Act, LLM governance, and Python.
+"""
+            )
+        ),
+        sample_profile,
+    )
+
+    built_bi = build_tailored_cv(bi_offer, rich_cv)
+    built_risk = build_tailored_cv(risk_ai_offer, rich_cv)
+    assert built_bi is not None and built_risk is not None
+
+    # All 4 experience bullets fit inside the updated 1-page budget
+    assert len(built_bi.selected_experience_bullets[0]["bullets"]) == 4
+    assert len(built_risk.selected_experience_bullets[0]["bullets"]) == 4
+
+    # Top experience bullet adapts to offer domain
+    assert built_bi.selected_experience_bullets[0]["bullets"][0]["id"] in {"ach_bi", "ach_ml"}
+    assert built_risk.selected_experience_bullets[0]["bullets"][0]["id"] == "ach_risk"
+
+    # Top project dynamically switches based on offer keywords (best 1-2 selected from 3)
+    assert built_bi.selected_project_bullets[0]["id"] == "proj_bi"
+    assert built_risk.selected_project_bullets[0]["id"] == "proj_ai_gov"
+    assert 1 <= len(built_bi.selected_project_bullets) <= 2
+    assert 1 <= len(built_risk.selected_project_bullets) <= 2
+
+    # Skills categories dynamically reorder without inventing or dropping any skill
+    bi_skills_pos = built_bi.html_content.index("<strong>BI &amp; Cloud:</strong>")
+    bi_risk_pos = built_bi.html_content.index("<strong>Risk &amp; Regulation:</strong>")
+    assert bi_skills_pos < bi_risk_pos
+
+    risk_reg_pos = built_risk.html_content.index("<strong>Risk &amp; Regulation:</strong>")
+    risk_bi_pos = built_risk.html_content.index("<strong>BI &amp; Cloud:</strong>")
+    assert risk_reg_pos < risk_bi_pos
+
+
+def test_clickable_links_neutral_dark_gray_css_bold_lead_ins_and_headline_override(
+    sample_profile: CandidateProfile,
+    sample_master_cv: dict,
+) -> None:
+    raw = """---
+title: Junior Data & BI Analyst
+company: Santander
+location: Madrid
+modality: Hybrid
+---
+0-2 years in Madrid hybrid. SQL, Python, Power BI, Excel, ETL, and reporting.
+"""
+    result = score_offer(parse_offer(OfferInput(raw_text=raw)), sample_profile)
+    built = build_tailored_cv(
+        result,
+        sample_master_cv,
+        headline_override="Data & BI Analytics (SQL, Python, Power BI) · Risk Reporting",
+    )
+    assert built is not None
+    html = built.html_content
+
+    # Clickable real links with clean labels in header and projects
+    assert '<a href="mailto:alex.navarro.example@email.invalid">alex.navarro.example@email.invalid</a>' in html
+    assert (
+        '<a href="https://www.linkedin.com/in/alex-navarro-example">'
+        "linkedin.com/in/alex-navarro-example</a>"
+    ) in html
+    assert '<a href="https://github.com/alex-navarro-example">github.com/alex-navarro-example</a>' in html
+    assert (
+        '<a class="entry-link" href="https://github.com/alex-navarro-example/kpi-etl-pipeline">'
+        "github.com/alex-navarro-example/kpi-etl-pipeline</a>"
+    ) in html
+
+    # Headline override applied
+    assert "Data &amp; BI Analytics (SQL, Python, Power BI) · Risk Reporting" in html
+
+    # Bold topic lead-ins rendered inside bullets
+    assert "<li><strong>Executive BI Dashboards:</strong>" in html
+
+    # Strict neutral dark-gray palette (no blue links or blue accents)
+    lowered = html.lower()
+    assert "color: inherit;" in lowered
+    assert "text-decoration: none;" in lowered
+    for forbidden_blue in ("#0000ee", "#1d4ed8", "#2563eb", "#3b82f6", "#0066cc", "color: blue"):
+        assert forbidden_blue not in lowered
+
+
+def test_a4_density_calibration_respects_page_line_cap_when_master_cv_is_heavy(
+    sample_profile: CandidateProfile,
+    sample_master_cv: dict,
+) -> None:
+    heavy_cv = deepcopy(sample_master_cv)
+    # Add extra projects to verify strict 1-page A4 line cap prevents multi-page overflow
+    for idx in range(3, 6):
+        heavy_cv["projects"].append(
+            {
+                "id": f"proj_extra_{idx}",
+                "name": f"Extra Banking Project {idx}",
+                "context": "Python, SQL, Power BI",
+                "url": f"https://github.com/alex-navarro-example/extra-{idx}",
+                "period": "2026",
+                "achievements": [
+                    {
+                        "id": f"extra_{idx}_1",
+                        "text": f"Analytics Pipeline {idx}: Built a comprehensive SQL and Python analytics workflow processing 100,000 banking records with automated validation and Power BI executive dashboards.",
+                        "tags": ["python", "sql", "power bi", "dashboards", "etl"],
+                        "priority": 6,
+                    }
+                ],
+            }
+        )
+
+    raw = """---
+title: Junior Data & BI Analyst
+company: Santander
+location: Madrid
+modality: Hybrid
+---
+0-2 years in Madrid hybrid. SQL, Python, Power BI, Excel, ETL, and reporting.
+"""
+    result = score_offer(parse_offer(OfferInput(raw_text=raw)), sample_profile)
+    budget = CVPageBudget(max_estimated_lines=54, max_projects=2)
+    built = build_tailored_cv(result, heavy_cv, budget=budget)
+    assert built is not None
+    assert len(built.selected_project_bullets) <= 2
+    assert 'name="career-ops-density"' in built.html_content
+    assert built.total_chars <= budget.max_total_chars

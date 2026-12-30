@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 
 from career_ops.ai_advisor import (
+    _SYSTEM_INSTRUCTION,
     ApplicationFormAnswer,
     GapDefense,
     GeminiOfferAdvisor,
@@ -23,6 +24,7 @@ from career_ops.ai_advisor import (
     normalize_numeric_token,
     sanitize_master_cv_for_llm,
     validate_ai_cv_adaptations,
+    validate_ai_headline,
 )
 from career_ops.cli import main as cli_main
 from career_ops.collectors.base import BaseCollector
@@ -73,9 +75,10 @@ def _valid_insights_payload(selected_ids: list[str], bullet_texts: dict[str, str
                 guidance="dbt y Snowflake aparecen como valorables, no bloqueantes.",
             )
         ],
+        tailored_headline="Data & Risk Analytics Analyst · SQL, Python & Power BI",
         tailored_cv_summary=(
-            "Analista junior de datos y riesgos con experiencia práctica en SQL, Python, Power BI y ETL "
-            "para cuadros de mando de KPIs y controles internos."
+            "Junior data and risk analyst with hands-on experience in SQL, Python, Power BI, and ETL "
+            "building executive KPI dashboards and internal control workflows."
         ),
         tailored_bullets=[
             TailoredBullet(
@@ -157,7 +160,7 @@ def test_sanitize_master_cv_scrubs_pii_everywhere_before_llm(sample_master_cv: d
 
     # Verified technical metrics and skills remain intact
     assert "65%" in serialized
-    assert "150.000" in serialized
+    assert "150,000" in serialized
     assert "PostgreSQL" in serialized
 
 
@@ -171,7 +174,7 @@ def test_guardrail_validates_per_achievement_metrics_tech_and_companies(
     result = score_offer(parse_offer(OfferInput(raw_text=_sample_offer_md(company="Santander"))), sample_profile)
     selected = select_verified_achievements_for_offer(result, sample_master_cv)
     by_id = {b["id"]: b["text"] for b in selected}
-    assert "exp_risk_1" in by_id  # contains 150.000
+    assert "exp_risk_1" in by_id  # contains 150,000
     assert "exp_bi_1" in by_id    # contains 6 and 65%
     assert "exp_bi_2" in by_id    # contains 12 and 40%
     assert "exp_bi_3" in by_id    # contains 8
@@ -180,32 +183,35 @@ def test_guardrail_validates_per_achievement_metrics_tech_and_companies(
         semantic_summary=SemanticSummary(executive_summary="Resumen válido."),
         hitl_hints=[],
         # Summary tries to sneak unverified tech 'Snowflake' -> must be rejected
-        tailored_cv_summary="Analista junior con experiencia en SQL, Python y Snowflake para BI.",
+        tailored_cv_summary="Junior data analyst with experience in SQL, Python, and Snowflake for BI.",
         tailored_bullets=[
-            # Valid rewrite: uses 150,000 (equivalent to 150.000) and capitalized tech terms (SQL, Python, Risk, Data)
+            # Valid English rewrite preserving 150.000 (equivalent to 150,000) and full detail
             TailoredBullet(
                 achievement_id="exp_risk_1",
-                text="Implementé controles automatizados en SQL y Python sobre 150,000 registros para Risk & Data Quality.",
+                text=(
+                    "Automated Risk Testing: Implemented automated SQL and Python analytical controls "
+                    "across 150.000 operational records to detect anomalies and strengthen Risk & Data Quality."
+                ),
             ),
             # Hallucinated metric: invents 95% instead of 65% -> MUST BE REJECTED
             TailoredBullet(
                 achievement_id="exp_bi_1",
-                text="Diseñé 6 cuadros de mando en Power BI (DAX y Power Query), reduciendo tiempos en un 95%.",
+                text="Executive BI Dashboards: Designed 6 executive Power BI dashboards (DAX and Power Query), cutting reporting time by 95%.",
             ),
             # Hallucinated unverified technology: injects dbt -> MUST BE REJECTED
             TailoredBullet(
                 achievement_id="exp_bi_2",
-                text="Desarrollé consultas SQL, Python y dbt para consolidar 12 fuentes reduciendo incidencias en un 40%.",
+                text="SQL & Python Consolidation: Built SQL, Python, and dbt models across 12 daily sources, cutting reconciliation incidents by 40%.",
             ),
             # Hallucinated external company (offer.company = Santander) -> MUST BE REJECTED
             TailoredBullet(
                 achievement_id="exp_bi_3",
-                text="Automaticé informes mensuales en Santander con Excel y Power Automate, ahorrando 8 horas semanales.",
+                text="Reporting Automation: Automated monthly operational reports at Santander using Excel and Power Automate, saving 8 hours per week.",
             ),
             # Unknown achievement_id -> MUST BE REJECTED
             TailoredBullet(
                 achievement_id="invented_id_99",
-                text="Lideré migración global en AWS.",
+                text="Led global cloud migration on AWS.",
             ),
         ],
         interview_prep=InterviewPrep(gap_defenses=[], form_answers=[]),
@@ -221,12 +227,128 @@ def test_guardrail_validates_per_achievement_metrics_tech_and_companies(
 
     assert val_summary is None
     assert list(val_bullets.keys()) == ["exp_risk_1"]
-    assert "150,000" in val_bullets["exp_risk_1"]
+    assert "150.000" in val_bullets["exp_risk_1"]
     assert "exp_bi_1" not in val_bullets
     assert "exp_bi_2" not in val_bullets
     assert "exp_bi_3" not in val_bullets
     assert "invented_id_99" not in val_bullets
     assert len(warnings) >= 5
+
+
+def test_guardrail_enforces_english_only_no_invented_years_granular_cloud_and_no_shortening(
+    sample_profile: CandidateProfile,
+    sample_master_cv: dict,
+) -> None:
+    # System prompt explicitly enforces English-only CV output and zero invented years
+    assert "ENGLISH-ONLY" in _SYSTEM_INSTRUCTION.upper()
+    assert "tailored_headline" in _SYSTEM_INSTRUCTION
+    assert "años de experiencia" in _SYSTEM_INSTRUCTION.lower()
+
+    cv_with_aws = deepcopy(sample_master_cv)
+    cv_with_aws["skills_by_category"]["BI & Cloud"] = [
+        "Power BI (DAX)",
+        "Corporate cloud environment (AWS)",
+    ]
+    result = score_offer(
+        parse_offer(OfferInput(raw_text=_sample_offer_md(company="Santander"))),
+        sample_profile,
+    )
+    selected = select_verified_achievements_for_offer(result, cv_with_aws)
+    by_id = {b["id"]: b["text"] for b in selected}
+    assert "exp_bi_1" in by_id
+    assert "exp_bi_2" in by_id
+
+    # 1. Valid English tailored_headline passes
+    ok_headline, ok_warns = validate_ai_headline(
+        "Risk & Control Analytics · SQL, Python & Power BI",
+        master_cv=cv_with_aws,
+        result=result,
+        profile=sample_profile,
+    )
+    assert ok_headline == "Risk & Control Analytics · SQL, Python & Power BI"
+    assert ok_warns == []
+
+    # 2. Granular cloud check: having AWS verified still rejects Azure/GCP/Databricks
+    bad_cloud_hl, cloud_warns = validate_ai_headline(
+        "Data & BI Analyst · Python, SQL, Azure & Power BI",
+        master_cv=cv_with_aws,
+        result=result,
+        profile=sample_profile,
+    )
+    assert bad_cloud_hl is None
+    assert any("Azure" in w for w in cloud_warns)
+
+    # 3. Spanish headline rejected by English-only guardrail
+    bad_es_hl, es_warns = validate_ai_headline(
+        "Analista de Riesgos y Datos · SQL y Python",
+        master_cv=cv_with_aws,
+        result=result,
+        profile=sample_profile,
+    )
+    assert bad_es_hl is None
+    assert any("English-only" in w for w in es_warns)
+
+    # 4. Invented years of experience rejected in headline, summary, and bullets
+    bad_years_hl, yr_hl_warns = validate_ai_headline(
+        "Data Analyst with 2+ years of experience · SQL & Python",
+        master_cv=cv_with_aws,
+        result=result,
+        profile=sample_profile,
+    )
+    assert bad_years_hl is None
+    assert any("años de experiencia" in w for w in yr_hl_warns)
+
+    insights_bad = OfferAIInsights(
+        semantic_summary=SemanticSummary(executive_summary="Resumen en español permitido."),
+        hitl_hints=[],
+        tailored_headline="Data Analyst · SQL & Python",
+        # Spelled-out invented years of experience in summary -> rejected
+        tailored_cv_summary="Analytical graduate with two years of experience in SQL, Python, and Power BI.",
+        tailored_bullets=[
+            # Spanish leak in bullet -> rejected
+            TailoredBullet(
+                achievement_id="exp_bi_1",
+                text="Diseñé 6 cuadros de mando ejecutivos en Power BI (DAX y Power Query) reduciendo el tiempo de preparación en un 65%.",
+            ),
+            # Destructive over-shortening (<65% length) -> rejected
+            TailoredBullet(
+                achievement_id="exp_bi_2",
+                text="Built SQL and Python scripts for 12 sources cutting issues by 40%.",
+            ),
+        ],
+        interview_prep=InterviewPrep(gap_defenses=[], form_answers=[]),
+    )
+
+    val_summary, val_bullets, warns = validate_ai_cv_adaptations(
+        insights_bad,
+        master_cv=cv_with_aws,
+        result=result,
+        selected_achievements=selected,
+        profile=sample_profile,
+    )
+    assert val_summary is None
+    assert val_bullets == {}
+    assert any("años de experiencia" in w for w in warns)
+    assert any("English-only" in w for w in warns)
+    assert any("recorte excesivo" in w for w in warns)
+
+    # 5. Spanish summary rejected by English-only guardrail
+    insights_es_sum = OfferAIInsights(
+        semantic_summary=SemanticSummary(executive_summary="Resumen válido."),
+        hitl_hints=[],
+        tailored_cv_summary="Analista junior con experiencia en SQL, Python y Power BI para cuadros de mando.",
+        tailored_bullets=[],
+        interview_prep=InterviewPrep(gap_defenses=[], form_answers=[]),
+    )
+    val_es_sum, _, es_sum_warns = validate_ai_cv_adaptations(
+        insights_es_sum,
+        master_cv=cv_with_aws,
+        result=result,
+        selected_achievements=selected,
+        profile=sample_profile,
+    )
+    assert val_es_sum is None
+    assert any("English-only" in w for w in es_sum_warns)
 
 
 def test_advisor_success_observability_and_tolerant_form_answers(
@@ -473,6 +595,7 @@ def test_google_genai_sdk_schema_and_http_options_compatibility_offline() -> Non
     schema = _transformers.t_schema(None, OfferAIInsights)
     assert schema is not None
     assert "semantic_summary" in (schema.properties or {})
+    assert "tailored_headline" in (schema.properties or {})
     assert "tailored_bullets" in (schema.properties or {})
     assert "interview_prep" in (schema.properties or {})
 
@@ -692,14 +815,16 @@ def test_draft_section4_quick_cv_audit_shows_applied_changes_and_guardrail_warni
     assert "exp_risk_1" in by_id
     assert "exp_bi_1" in by_id
 
+    tailored_headline = "Risk & Data Analytics Analyst · SQL, Python & Power BI"
     tailored_summary = (
-        "Analista junior de datos y riesgos con experiencia verificada en SQL, Python, Power BI y ETL."
+        "Junior data and risk analyst with verified experience in SQL, Python, Power BI, and ETL."
     )
     accepted_bullet = (
-        "Automaticé controles de calidad del dato en SQL y Python sobre 150.000 registros para Risk & Reporting."
+        "Automated Risk Testing: Implemented automated SQL and Python data quality controls across "
+        "150,000 operational records to strengthen Risk & Reporting."
     )
     rejected_bullet = (
-        "Diseñé 6 cuadros de mando en Power BI y Snowflake reduciendo tiempos en un 99%."
+        "Executive BI Dashboards: Designed 6 Power BI and Snowflake dashboards cutting prep time by 99%."
     )
 
     insights = OfferAIInsights(
@@ -709,6 +834,7 @@ def test_draft_section4_quick_cv_audit_shows_applied_changes_and_guardrail_warni
             nice_to_have_requirements=["Snowflake"],
         ),
         hitl_hints=[],
+        tailored_headline=tailored_headline,
         tailored_cv_summary=tailored_summary,
         tailored_bullets=[
             TailoredBullet(achievement_id="exp_risk_1", text=accepted_bullet),
@@ -734,6 +860,7 @@ def test_draft_section4_quick_cv_audit_shows_applied_changes_and_guardrail_warni
 
     assert res.ai_advisory is not None
     assert res.ai_advisory.status == AI_STATUS_OK
+    assert res.ai_advisory.tailored_headline == tailored_headline
     assert res.draft_path is not None
     draft_md = res.draft_path.read_text(encoding="utf-8")
 
@@ -743,6 +870,7 @@ def test_draft_section4_quick_cv_audit_shows_applied_changes_and_guardrail_warni
     sec4 = draft_md[sec4_start:sec5_start]
 
     assert "Auditoría rápida de adaptación CV (IA)" in sec4
+    assert tailored_headline in sec4
     assert tailored_summary in sec4
     assert "`exp_risk_1`" in sec4
     assert accepted_bullet in sec4

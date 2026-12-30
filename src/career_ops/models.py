@@ -196,6 +196,7 @@ class AIAdvisoryReport:
     total_tokens: int | None = None
     semantic_summary: dict[str, Any] = field(default_factory=dict)
     hitl_hints: list[dict[str, str]] = field(default_factory=list)
+    tailored_headline: str | None = None
     tailored_cv_summary: str | None = None
     tailored_bullets: dict[str, str] = field(default_factory=dict)
     interview_prep: dict[str, Any] = field(default_factory=dict)
