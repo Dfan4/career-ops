@@ -37,7 +37,7 @@ def test_cv_builder_selects_only_verified_achievements_within_budget(
 ) -> None:
     raw = """---
 title: Business Risk / Risk Audit Analyst
-company: BBVA
+company: Example Global Bank
 location: Madrid
 modality: Híbrido
 ---
@@ -100,7 +100,7 @@ def test_cv_builder_empty_certifications_shows_languages_only(
 ) -> None:
     raw = """---
 title: Business Risk / Risk Audit Analyst
-company: BBVA
+company: Example Global Bank
 location: Madrid
 modality: Híbrido
 ---
@@ -191,7 +191,7 @@ def test_cv_builder_returns_none_for_discarded_offer(
 ) -> None:
     raw = """---
 title: Junior Data Analyst
-company: PwC
+company: Example Staffing Corp
 location: Madrid
 modality: Híbrido
 ---
@@ -570,7 +570,7 @@ def test_build_tailored_cv_preserves_ats_block_flow_without_company_location_mix
 ) -> None:
     raw = """---
 title: Business Risk / Risk Audit Analyst
-company: BBVA
+company: Example Global Bank
 location: Madrid
 modality: Híbrido
 ---

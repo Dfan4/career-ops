@@ -1,13 +1,13 @@
 ---
 title: Junior Data & BI Analyst
-company: Roche Farma España
+company: Nova Health Systems
 location: Madrid
 modality: Híbrido (2 días oficina / 3 remoto)
-url: https://example.invalid/jobs/roche-junior-data-bi-analyst
+url: https://example.invalid/jobs/nova-health-junior-data-bi-analyst
 source: sample_template
 ---
 
-# Junior Data & BI Analyst — Roche Farma España
+# Junior Data & BI Analyst — Nova Health Systems
 
 ## Sobre el rol
 Buscamos un/a **Junior Data & BI Analyst** para incorporarse a nuestro hub de analítica comercial y operativa en **Madrid** (modalidad híbrida). Formarás parte de una compañía farmacéutica multinacional con presencia internacional colaborando con equipos de negocio y tecnología.

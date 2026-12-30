@@ -393,7 +393,7 @@ DEFAULT_ATS_TITLE_KEYWORDS: tuple[str, ...] = (
 
 @dataclass(frozen=True)
 class CollectorsConfig:
-    ignore_companies: tuple[str, ...] = ("bbva",)
+    ignore_companies: tuple[str, ...] = ()
     daily_top_k: int = 3
     min_score: int = 70
     location_keywords: tuple[str, ...] = DEFAULT_LOCATION_KEYWORDS
@@ -455,7 +455,7 @@ class CollectorsConfig:
 
         return cls(
             ignore_companies=tuple(
-                str(c).strip() for c in data.get("ignore_companies", ["bbva"]) if str(c).strip()
+                str(c).strip() for c in data.get("ignore_companies", []) if str(c).strip()
             ),
             daily_top_k=max(1, int(data.get("daily_top_k", 3))),
             min_score=int(data.get("min_score", 70)),

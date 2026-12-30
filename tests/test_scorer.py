@@ -48,7 +48,7 @@ Idiomas: español e inglés B2.
 def test_preferred_company_and_big_company_bonus_capped_at_100(sample_profile: CandidateProfile) -> None:
     raw_preferred = """---
 title: Junior Data Analyst
-company: Revolut
+company: Horizon FinTech
 location: Madrid
 modality: Híbrido
 ---
@@ -79,7 +79,7 @@ Experiencia 0-2 años. Stack técnico: SQL, Python, Power BI, Excel y reporting 
 
 @pytest.mark.parametrize(
     "consultancy",
-    ["EY", "Deloitte", "Accenture", "NTT Data", "Management Solutions", "Oliver Wyman", "Nfoque"],
+    ["Northstar Advisory", "Meridian Consulting", "Vertex Strategy Group"],
 )
 def test_whitelisted_consultancies_allowed_in_valid_area(
     consultancy: str, sample_profile: CandidateProfile
@@ -104,7 +104,7 @@ def test_whitelisted_consultancy_ambiguous_area_triggers_review_doubt(
 ) -> None:
     raw = """---
 title: Junior Business Analyst
-company: Nfoque
+company: Northstar Advisory
 location: Madrid
 modality: Híbrido
 ---
@@ -121,8 +121,8 @@ Requisitos: SQL, Excel, seguimiento de KPIs y preparación de presentaciones par
 @pytest.mark.parametrize(
     "blocked_company,extra_body",
     [
-        ("PwC", "Área de datos y analítica."),
-        ("KPMG", "Área de Risk Analytics y Power BI."),
+        ("Example Staffing Corp", "Área de datos y analítica."),
+        ("Generic Outsourcing Partners", "Área de Risk Analytics y Power BI."),
         ("Acme IT Consulting S.L.", "Consultora tecnológica con proyecto en cliente final."),
         ("Talento Rápido ETT", "Empresa de trabajo temporal para posición en cliente."),
     ],
@@ -206,7 +206,7 @@ def test_classical_financial_audit_discarded_vs_business_risk_audit_allowed(
 ) -> None:
     raw_classical = """---
 title: Auditor Financiero Junior
-company: Deloitte
+company: Meridian Consulting
 location: Madrid
 modality: Híbrido
 ---
@@ -219,7 +219,7 @@ según Plan General Contable. 0-2 años. Excel y SQL.
 
     raw_risk_audit = """---
 title: Business Risk / Risk Audit Analyst
-company: Deloitte
+company: Meridian Consulting
 location: Madrid
 modality: Híbrido
 ---
@@ -314,7 +314,7 @@ Herramientas: SAP, Jira, Salesforce, MicroStrategy.
     # High score (>= 75) but with required gaps -> ADAPTAR_CV instead of APLICAR_YA
     raw_gaps = """---
 title: Junior Data & BI Analyst
-company: Roche
+company: Nova Health Systems
 location: Madrid
 modality: Híbrido
 ---

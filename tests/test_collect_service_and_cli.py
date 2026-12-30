@@ -12,7 +12,8 @@ import sys
 from career_ops.cli import main as cli_main
 from career_ops.collectors.base import BaseCollector
 from career_ops.models import (
-    COMPANY_PREFERRED_END_CLIENT,
+    COMPANY_BLOCKED_CONSULTING,
+    COMPANY_END_CLIENT,
     QUEUE_STATUS_PRESENTED,
     QUEUE_STATUS_QUEUED,
     QUEUE_STATUS_SKIPPED,
@@ -75,25 +76,25 @@ def _high_score_offer(
     )
 
 
-def test_bbva_and_bbva_technology_excluded_at_ingestion_without_blocking_in_scorer(
+def test_ignored_company_excluded_at_ingestion_without_blocking_in_scorer(
     isolated_workspace: Path,
     sample_profile,
 ) -> None:
     offers = [
         _high_score_offer(
             title="Junior Data Analyst",
-            company="BBVA",
-            url="https://example.invalid/jobs/bbva-1",
+            company="Current Employer Inc.",
+            url="https://example.invalid/jobs/current-employer-1",
         ),
         _high_score_offer(
             title="Risk Analytics Specialist",
-            company="BBVA Technology",
-            url="https://example.invalid/jobs/bbva-tech-2",
+            company="Current Employer Inc. Technology",
+            url="https://example.invalid/jobs/current-employer-tech-2",
         ),
         _high_score_offer(
             title="Junior Data & BI Analyst",
-            company="Roche Farma España",
-            url="https://example.invalid/jobs/roche-1",
+            company="Nova Health Systems",
+            url="https://example.invalid/jobs/nova-health-1",
         ),
     ]
 
@@ -109,15 +110,16 @@ def test_bbva_and_bbva_technology_excluded_at_ingestion_without_blocking_in_scor
     assert report.ignored_company_count == 2
     assert report.new_offers_count == 1
     assert len(report.saved_paths) == 1
-    assert report.collected_offers[0].company == "Roche Farma España"
+    assert report.collected_offers[0].company == "Nova Health Systems"
 
-    # Verify BBVA was NOT added to blocked_consultancies in scorer
-    bbva_parsed = parse_offer(
-        OfferInput(raw_text=offers[0].to_markdown(), source_name="manual_bbva.md")
+    # Verify ignored company was NOT added to blocked_consultancies in scorer
+    ignored_parsed = parse_offer(
+        OfferInput(raw_text=offers[0].to_markdown(), source_name="manual_current_employer.md")
     )
-    bbva_eval = score_offer(bbva_parsed, sample_profile)
-    assert bbva_eval.company_type == COMPANY_PREFERRED_END_CLIENT
-    assert bbva_eval.recommendation != REC_DISCARD
+    ignored_eval = score_offer(ignored_parsed, sample_profile)
+    assert ignored_eval.company_type == COMPANY_END_CLIENT
+    assert ignored_eval.company_type != COMPANY_BLOCKED_CONSULTING
+    assert ignored_eval.recommendation != REC_DISCARD
 
 
 def test_deduplication_against_archive_tracker_seen_offers_and_intra_batch(
@@ -235,8 +237,8 @@ def test_collect_evaluate_persists_only_top_k_and_records_all_in_seen_offers_jso
         ),
         _high_score_offer(
             title="Junior Data Analyst",
-            company="Capgemini",  # Blocked consultancy -> REC_DISCARD
-            url="https://example.invalid/jobs/capgemini-blocked",
+            company="Example Staffing Corp",  # Blocked consultancy -> REC_DISCARD
+            url="https://example.invalid/jobs/staffing-blocked",
             extra_desc="Multinacional consultora con SQL, Python, Power BI, Excel, ETL.",
         ),
         CollectedOffer(
@@ -266,7 +268,7 @@ def test_collect_evaluate_persists_only_top_k_and_records_all_in_seen_offers_jso
     assert len(report.top_k_results) == 3
     assert all(r.score >= 70 for r in report.top_k_results)
     assert all(r.recommendation != REC_DISCARD for r in report.top_k_results)
-    assert "Capgemini" not in {r.offer.company for r in report.top_k_results}
+    assert "Example Staffing Corp" not in {r.offer.company for r in report.top_k_results}
 
     # ALL 6 offers must be recorded in seen_offers.jsonl
     seen_records = load_seen_offers(
@@ -344,8 +346,8 @@ def test_top_k_strictly_respects_min_score_without_padding(isolated_workspace: P
         ),
         _high_score_offer(
             title="Junior Data Analyst",
-            company="KPMG",  # Blocked consultancy -> DESCARTAR
-            url="https://example.invalid/jobs/kpmg-discard",
+            company="Generic Outsourcing Partners",  # Blocked consultancy -> DESCARTAR
+            url="https://example.invalid/jobs/outsourcing-discard",
         ),
     ]
 
@@ -610,7 +612,7 @@ def test_candidates_queue_and_skip_promotion_flow_until_exhausted(
         # #1 (~100): Tier 1 + preferred company (bonus 8) + full stack
         CollectedOffer(
             title="Risk Data Analyst",
-            company="Santander",
+            company="Example Global Bank",
             location="Madrid",
             modality="Híbrido",
             url="https://example.invalid/jobs/cand-1",
@@ -680,7 +682,7 @@ def test_candidates_queue_and_skip_promotion_flow_until_exhausted(
         # Excluded from queue: blocked consultancy -> DESCARTAR
         _high_score_offer(
             title="Risk Data Analyst",
-            company="KPMG",
+            company="Generic Outsourcing Partners",
             url="https://example.invalid/jobs/cand-blocked",
         ),
         # Excluded from queue: below min_score
