@@ -1018,6 +1018,14 @@ _KNOWN_MODALITY_RE = re.compile(
 )
 
 _LEAD_LABEL_RE = re.compile(r"^(?P<lead>[^:.\n]{2,64}):\s+(?P<body>.+)$")
+_FORBIDDEN_META_LABEL_RE = re.compile(
+    r"(?<![A-Za-z0-9])(?:Topic\s+Lead|Topic|Label|Prefix|Category|Theme|Focus\s+Area|Focus)\s*:",
+    re.IGNORECASE,
+)
+_LEADING_META_LABEL_RE = re.compile(
+    r"^(?:Topic\s+Lead|Topic|Label|Prefix|Category|Theme|Focus\s+Area|Focus)\s*:\s*",
+    re.IGNORECASE,
+)
 _URL_LIKE_RE = re.compile(
     r"^(?:https?://|www\.|(?:github|gitlab|linkedin|bitbucket)\.com/|[\w.-]+\.(?:com|io|dev|org|net)/)",
     re.IGNORECASE,
@@ -1074,9 +1082,59 @@ def _render_clickable_link(raw_url: str, *, css_class: str = "") -> str:
     return f'<a{cls_attr} href="{escape(href)}">{escape(label)}</a>'
 
 
+def _sanitize_labeled_text_for_render(text: str) -> str:
+    """Defense-in-depth sanitizer preventing literal meta-labels or duplicated prefixes from rendering."""
+    clean = " ".join(str(text or "").split()).strip()
+    if not clean:
+        return ""
+    while True:
+        stripped = _LEADING_META_LABEL_RE.sub("", clean, count=1).strip()
+        if stripped == clean or not stripped:
+            break
+        clean = stripped
+    while True:
+        match = _LEAD_LABEL_RE.match(clean)
+        if not match:
+            break
+        lead = match.group("lead").strip()
+        body = match.group("body").strip()
+        nested = _LEAD_LABEL_RE.match(body)
+        if not nested:
+            break
+        nested_lead = nested.group("lead").strip()
+        nested_body = nested.group("body").strip()
+        if re.sub(r"\s+", " ", lead).lower() == re.sub(r"\s+", " ", nested_lead).lower():
+            clean = f"{lead}: {nested_body}"
+        else:
+            # Drop the outer duplicated/spurious prefix so two prefixes never render back-to-back
+            clean = f"{nested_lead}: {nested_body}"
+    return clean
+
+
+def _is_safe_bullet_override(candidate_text: str, original_text: str) -> bool:
+    """Reject bullet overrides with literal meta-labels, double prefixes, or altered verified prefixes."""
+    if _FORBIDDEN_META_LABEL_RE.search(candidate_text):
+        return False
+    orig_match = _LEAD_LABEL_RE.match(original_text)
+    cand_match = _LEAD_LABEL_RE.match(candidate_text)
+    if orig_match:
+        if not cand_match:
+            return False
+        orig_lead = re.sub(r"\s+", " ", orig_match.group("lead").strip()).lower()
+        cand_lead = re.sub(r"\s+", " ", cand_match.group("lead").strip()).lower()
+        if cand_lead != orig_lead:
+            return False
+        orig_body_has_prefix = _LEAD_LABEL_RE.match(orig_match.group("body").strip()) is not None
+        if not orig_body_has_prefix and _LEAD_LABEL_RE.match(cand_match.group("body").strip()):
+            return False
+    elif cand_match and _LEAD_LABEL_RE.match(cand_match.group("body").strip()):
+        return False
+    return True
+
+
 def _format_labeled_html(text: str) -> str:
-    """Format 'Topic Lead: description' with clean <strong> lead-in while preserving ATS plain text."""
-    clean = str(text or "").strip()
+    """Format '<Prefix>: <description>' with clean <strong> lead-in while preserving ATS plain text."""
+    clean = _sanitize_labeled_text_for_render(text)
     match = _LEAD_LABEL_RE.match(clean)
     if match:
         lead = match.group("lead").strip()
@@ -1588,7 +1646,11 @@ def build_tailored_cv(
     if headline_override and headline_override.strip():
         candidate_headline = " ".join(headline_override.split()).strip()
         delta = len(candidate_headline) - len(headline)
-        if len(candidate_headline) <= 130 and total_chars + delta <= active_budget.max_total_chars:
+        if (
+            not _FORBIDDEN_META_LABEL_RE.search(candidate_headline)
+            and len(candidate_headline) <= 130
+            and total_chars + delta <= active_budget.max_total_chars
+        ):
             headline = candidate_headline
             total_chars += delta
 
@@ -1596,7 +1658,10 @@ def build_tailored_cv(
     if summary_override and summary_override.strip():
         candidate_summary = " ".join(summary_override.split()).strip()
         delta = len(candidate_summary) - len(summary)
-        if total_chars + delta <= active_budget.max_total_chars:
+        if (
+            not _FORBIDDEN_META_LABEL_RE.search(candidate_summary)
+            and total_chars + delta <= active_budget.max_total_chars
+        ):
             summary = candidate_summary
             total_chars += delta
 
@@ -1610,6 +1675,14 @@ def build_tailored_cv(
                     if not candidate_text:
                         continue
                     old_text = str(bullet.get("text") or "")
+                    if not _is_safe_bullet_override(candidate_text, old_text):
+                        continue
+                    orig_match = _LEAD_LABEL_RE.match(old_text)
+                    cand_match = _LEAD_LABEL_RE.match(candidate_text)
+                    if orig_match and cand_match:
+                        candidate_text = (
+                            f"{orig_match.group('lead').strip()}: {cand_match.group('body').strip()}"
+                        )
                     delta = len(candidate_text) - len(old_text)
                     if total_chars + delta <= active_budget.max_total_chars:
                         bullet["text"] = candidate_text

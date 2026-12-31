@@ -60,9 +60,10 @@ class TailoredBullet(BaseModel):
     )
     text: str = Field(
         description=(
-            "Reformulación 100% en inglés del logro alineada al vocabulario de la oferta, "
-            "conservando el prefijo temático ('Label: ...'), la profundidad técnica, "
-            "y exactamente los hechos, cifras y tecnologías verificadas."
+            "Reformulación 100% en inglés del logro alineada al vocabulario de la oferta. "
+            "Si el logro original tiene formato '<Prefijo>: <cuerpo>', conserva exactamente el mismo "
+            "'<Prefijo>:' literal al inicio sin añadir nada delante ni crear dobles dos puntos, "
+            "manteniendo la profundidad técnica y exactamente los hechos, cifras y tecnologías verificadas."
         )
     )
 
@@ -433,6 +434,38 @@ _SPANISH_CV_LEAK_TERMS: tuple[str, ...] = (
 
 _SPANISH_DIACRITIC_RE = re.compile(r"[áéíóúüñ¿¡]", re.IGNORECASE)
 
+_BULLET_PREFIX_RE = re.compile(r"^(?P<prefix>[^:.\n]{2,64}):\s+(?P<body>.+)$")
+
+_FORBIDDEN_META_LABELS: tuple[str, ...] = (
+    "Topic Lead:",
+    "Topic:",
+    "Label:",
+    "Prefix:",
+    "Category:",
+    "Theme:",
+    "Focus Area:",
+    "Focus:",
+)
+
+_META_LABEL_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
+    (
+        label,
+        re.compile(rf"(?<![A-Za-z0-9]){re.escape(label[:-1])}\s*:", re.IGNORECASE),
+    )
+    for label in _FORBIDDEN_META_LABELS
+)
+
+_SENIORITY_LEADERSHIP_TITLES: tuple[str, ...] = (
+    "Topic Lead",
+    "Team Lead",
+    "Tech Lead",
+    "Head of",
+    "Lead",
+    "Senior",
+    "Manager",
+    "Director",
+)
+
 _EMPLOYER_PREPOSITION_RE = re.compile(
     r"\b(?:en|at|for|para)\s+([A-ZÁÉÍÓÚÜÑ][A-Za-zÁÉÍÓÚÜÑ0-9&\-]+(?:\s+[A-ZÁÉÍÓÚÜÑ][A-Za-zÁÉÍÓÚÜÑ0-9&\-]+){0,2})"
 )
@@ -760,6 +793,74 @@ def _find_unverified_years_claim(text: str, source_norm: str) -> str | None:
     return None
 
 
+def _find_forbidden_meta_labels(text: str) -> list[str]:
+    """Detect literal meta-labels (e.g. 'Topic Lead:', 'Label:', 'Category:') in generated CV text."""
+    hits: list[str] = []
+    for label, pattern in _META_LABEL_PATTERNS:
+        if pattern.search(text or ""):
+            hits.append(label)
+    return hits
+
+
+def _find_unverified_seniority_titles(text: str, master_cv_norm: str) -> list[str]:
+    """Detect seniority/leadership titles not verified in master_cv.json."""
+    norm_text = normalize_text(text)
+    if not norm_text:
+        return []
+    remaining = norm_text
+    hits: list[str] = []
+    for title in _SENIORITY_LEADERSHIP_TITLES:
+        norm_title = normalize_text(title)
+        if not norm_title:
+            continue
+        escaped = re.escape(norm_title).replace(r"\ ", r"\s+")
+        pattern = re.compile(rf"(?<![a-z0-9]){escaped}(?![a-z0-9])")
+        if pattern.search(remaining):
+            if not _contains_boundary_term(master_cv_norm, norm_title):
+                hits.append(title)
+            remaining = pattern.sub(" ", remaining)
+    return hits
+
+
+def _validate_and_normalize_bullet_prefix(
+    new_text: str,
+    orig_text: str,
+) -> tuple[str, list[str]]:
+    """Enforce exact original '<Prefix>:' preservation (case-insensitive, normalized) and block double prefixes."""
+    issues: list[str] = []
+    orig_match = _BULLET_PREFIX_RE.match(orig_text)
+    new_match = _BULLET_PREFIX_RE.match(new_text)
+
+    if orig_match:
+        orig_prefix = orig_match.group("prefix").strip()
+        orig_body = orig_match.group("body").strip()
+        orig_body_has_prefix = _BULLET_PREFIX_RE.match(orig_body) is not None
+
+        if not new_match:
+            issues.append(f"prefijo verificado ausente (se esperaba '{orig_prefix}:')")
+            return new_text, issues
+
+        new_prefix = new_match.group("prefix").strip()
+        new_body = new_match.group("body").strip()
+
+        norm_orig_prefix = re.sub(r"\s+", " ", orig_prefix).lower()
+        norm_new_prefix = re.sub(r"\s+", " ", new_prefix).lower()
+        if norm_new_prefix != norm_orig_prefix:
+            issues.append(f"prefijo alterado ('{new_prefix}:' != '{orig_prefix}:')")
+
+        if not orig_body_has_prefix and _BULLET_PREFIX_RE.match(new_body):
+            issues.append("doble prefijo no permitido")
+
+        if not issues:
+            return f"{orig_prefix}: {new_body}", issues
+        return new_text, issues
+
+    if new_match and _BULLET_PREFIX_RE.match(new_match.group("body").strip()):
+        issues.append("doble prefijo no permitido")
+
+    return new_text, issues
+
+
 def validate_ai_headline(
     raw_headline: str | None,
     *,
@@ -784,6 +885,14 @@ def validate_ai_headline(
     issues: list[str] = []
     if _contains_spanish_cv_leak(cleaned, proper_nouns):
         issues.append("texto en español no permitido (política English-only)")
+
+    meta_hits = _find_forbidden_meta_labels(cleaned)
+    if meta_hits:
+        issues.append(f"etiquetas meta prohibidas ({', '.join(meta_hits)})")
+
+    title_hits = _find_unverified_seniority_titles(cleaned, master_cv_norm)
+    if title_hits:
+        issues.append(f"títulos de seniority/liderazgo no verificados ({', '.join(title_hits)})")
 
     tech_hits = _find_unverified_technologies(cleaned, unverified_tech)
     if tech_hits:
@@ -849,6 +958,16 @@ def validate_ai_cv_adaptations(
         if _contains_spanish_cv_leak(raw_summary, proper_nouns):
             summary_issues.append("texto en español no permitido (política English-only)")
 
+        meta_hits = _find_forbidden_meta_labels(raw_summary)
+        if meta_hits:
+            summary_issues.append(f"etiquetas meta prohibidas ({', '.join(meta_hits)})")
+
+        title_hits = _find_unverified_seniority_titles(raw_summary, master_cv_norm)
+        if title_hits:
+            summary_issues.append(
+                f"títulos de seniority/liderazgo no verificados ({', '.join(title_hits)})"
+            )
+
         tech_hits = _find_unverified_technologies(raw_summary, unverified_tech)
         if tech_hits:
             summary_issues.append(f"tecnologías no verificadas ({', '.join(tech_hits)})")
@@ -898,6 +1017,22 @@ def validate_ai_cv_adaptations(
 
         if _contains_spanish_cv_leak(new_text, proper_nouns):
             issues.append("texto en español no permitido (política English-only)")
+
+        meta_hits = _find_forbidden_meta_labels(new_text)
+        if meta_hits:
+            issues.append(f"etiquetas meta prohibidas ({', '.join(meta_hits)})")
+
+        title_hits = _find_unverified_seniority_titles(new_text, master_cv_norm)
+        if title_hits:
+            issues.append(
+                f"títulos de seniority/liderazgo no verificados ({', '.join(title_hits)})"
+            )
+
+        normalized_text, prefix_issues = _validate_and_normalize_bullet_prefix(new_text, orig_text)
+        if prefix_issues:
+            issues.extend(prefix_issues)
+        else:
+            new_text = normalized_text
 
         # Per-achievement metric check (with thousand-separator normalization)
         orig_nums = extract_normalized_numbers(orig_text)
@@ -968,10 +1103,10 @@ class OfferAIAdvisor(Protocol):
 _SYSTEM_INSTRUCTION = """Eres un asistente técnico de candidaturas laborales (career-ops) con política estricta CERO ALUCINACIONES y política de CV 100% EN INGLÉS (English-only).
 Reglas obligatorias:
 1. Recibes una oferta de empleo, el diagnóstico determinista de Python y un CV sanitizado (sin datos personales) con logros y skills verificados.
-2. NUNCA inventes experiencia laboral, años de experiencia (ej. '1 year', '2+ years', 'two years'), empresas, fechas, tecnologías, herramientas, certificaciones ni métricas/cifras que no figuren explícitamente en el CV sanitizado.
+2. NUNCA inventes experiencia laboral, años de experiencia (ej. '1 year', '2+ years', 'two years'), empresas, fechas, tecnologías, herramientas, certificaciones, métricas/cifras ni títulos de seniority o liderazgo que no figuren explícitamente en el CV sanitizado.
 3. POLÍTICA ENGLISH-ONLY ESTRICTA PARA EL CV: `tailored_headline`, `tailored_cv_summary` y `tailored_bullets` DEBEN redactarse SIEMPRE 100% en inglés profesional, INCLUSO cuando la oferta de empleo esté en español u otro idioma. Si la oferta está en español, adapta/traduce únicamente las keywords verificadas al equivalente profesional estándar en inglés, sin mezclar jamás palabras en español e inglés.
-4. En `tailored_headline`, genera un titular conciso (máx. 110 caracteres, 2-3 pilares separados por ' · ') priorizando las keywords reales de la oferta estrictamente respaldadas por el CV sanitizado.
-5. En `tailored_bullets`, reformula los logros recibidos conservando su `achievement_id` exacto, su prefijo temático ('Topic Lead: ...'), su nivel de detalle técnico (no los recortes ni empobrezcas) y EXACTAMENTE las mismas cifras/métricas y tecnologías verificadas del logro original.
+4. En `tailored_headline`, genera un titular conciso (máx. 110 caracteres, 2-3 pilares separados por ' · ') priorizando las keywords reales de la oferta estrictamente respaldadas por el CV sanitizado, sin añadir títulos de seniority o liderazgo no verificados.
+5. En `tailored_bullets`, reformula los logros recibidos conservando su `achievement_id` exacto, su nivel de detalle técnico (no los recortes ni empobrezcas) y EXACTAMENTE las mismas cifras/métricas y tecnologías verificadas del logro original. Cuando una viñeta original tenga formato `<Prefijo>: <cuerpo>`, DEBES conservar exactamente el mismo `<Prefijo>:` literal al inicio sin añadir nada delante, sin sustituir el prefijo y sin crear dobles dos puntos. NUNCA antepongas etiquetas meta artificiales delante de las viñetas, del titular ni del resumen.
 6. En `hitl_hints`, aporta citas breves y pistas del texto del anuncio para ayudar al humano, sin anular alertas rojas ni dudas obligatorias del motor determinista.
 7. En `interview_prep.form_answers`, genera entre 2 y 3 respuestas cortas (2-4 frases cada una), honestas y listas para copiar en formularios de aplicación.
 8. En `interview_prep.gap_defenses`, explica cómo defender honestamente los gaps reales apoyándote únicamente en logros o fundamentos verificados.

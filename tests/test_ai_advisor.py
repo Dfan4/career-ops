@@ -877,3 +877,269 @@ def test_draft_section4_quick_cv_audit_shows_applied_changes_and_guardrail_warni
     assert "`exp_bi_1`" not in sec4
     assert "Guardrails anti-alucinación" in sec4
     assert "exp_bi_1" in sec4
+
+
+def test_system_instruction_and_schema_do_not_induce_meta_labels() -> None:
+    assert "topic lead" not in _SYSTEM_INSTRUCTION.lower()
+    assert "label:" not in _SYSTEM_INSTRUCTION.lower()
+    assert "<prefijo>:" in _SYSTEM_INSTRUCTION.lower()
+    assert "dobles dos puntos" in _SYSTEM_INSTRUCTION.lower()
+
+    bullet_desc = str(TailoredBullet.model_fields["text"].description or "")
+    assert "topic lead" not in bullet_desc.lower()
+    assert "label:" not in bullet_desc.lower()
+    assert "<prefijo>:" in bullet_desc.lower()
+
+
+def test_guardrail_rejects_topic_lead_double_prefix_changed_prefix_and_normalizes_case(
+    isolated_workspace: Path,
+    sample_profile: CandidateProfile,
+    sample_master_cv: dict,
+) -> None:
+    cv_with_global_metrics = deepcopy(sample_master_cv)
+    cv_with_global_metrics["experiences"][0]["achievements"][0]["id"] = "bbva_2_global_metrics"
+    cv_with_global_metrics["experiences"][0]["achievements"][0]["text"] = (
+        "Data Analysis & Global Metrics: Built the global training database from scratch and "
+        "managed interactive Power BI dashboards for analytical workforce monitoring (7,000 employees), "
+        "unifying metrics for Holding leadership."
+    )
+    cv_with_global_metrics["experiences"][0]["achievements"][0]["tags"] = [
+        "power bi",
+        "dashboards",
+        "kpi",
+        "kpis",
+        "reporting",
+        "bi",
+        "sql",
+        "python",
+    ]
+    cv_path = isolated_workspace / "data" / "master_cv.json"
+    cv_path.write_text(json.dumps(cv_with_global_metrics, ensure_ascii=False), encoding="utf-8")
+
+    result = score_offer(
+        parse_offer(OfferInput(raw_text=_sample_offer_md(company="Santander"))),
+        sample_profile,
+    )
+    selected = select_verified_achievements_for_offer(result, cv_with_global_metrics)
+    by_id = {b["id"]: b["text"] for b in selected}
+    assert "bbva_2_global_metrics" in by_id
+    assert "exp_bi_2" in by_id
+    assert "exp_bi_3" in by_id
+    assert "exp_risk_1" in by_id
+
+    insights = OfferAIInsights(
+        semantic_summary=SemanticSummary(executive_summary="Resumen válido."),
+        hitl_hints=[],
+        tailored_cv_summary=(
+            "Junior data analyst with experience in SQL, Python, and Power BI building executive "
+            "dashboards and unifying metrics for Holding leadership."
+        ),
+        tailored_bullets=[
+            # 1. Exact bug reproduction: "Topic Lead: Data Analysis & Global Metrics: ..." -> REJECTED
+            TailoredBullet(
+                achievement_id="bbva_2_global_metrics",
+                text=(
+                    "Topic Lead: Data Analysis & Global Metrics: Built the global training database "
+                    "from scratch and managed Power BI dashboards covering 7,000 employees."
+                ),
+            ),
+            # 2. Changed prefix -> REJECTED
+            TailoredBullet(
+                achievement_id="exp_bi_2",
+                text=(
+                    "Data Engineering & ETL: Built SQL (PostgreSQL) queries and Python (pandas) "
+                    "scripts to consolidate 12 daily sources, cutting reconciliation incidents by 40%."
+                ),
+            ),
+            # 3. Duplicated prefix ("A: B: ...") -> REJECTED
+            TailoredBullet(
+                achievement_id="exp_bi_3",
+                text=(
+                    "Reporting Automation: Operational Workflows: Automated monthly operational "
+                    "performance reporting using Excel and Power Automate, saving 8 hours per week."
+                ),
+            ),
+            # 4. Same prefix in different casing -> ACCEPTED and normalized to original verified prefix
+            TailoredBullet(
+                achievement_id="exp_risk_1",
+                text=(
+                    "automated risk testing: Implemented automated SQL and Python analytical controls "
+                    "across 150,000 operational records to detect anomalies and internal control gaps."
+                ),
+            ),
+        ],
+        interview_prep=InterviewPrep(gap_defenses=[], form_answers=[]),
+    )
+
+    val_summary, val_bullets, warns = validate_ai_cv_adaptations(
+        insights,
+        master_cv=cv_with_global_metrics,
+        result=result,
+        selected_achievements=selected,
+        profile=sample_profile,
+    )
+
+    # "leadership" in summary is legitimate and must NOT trigger false positive on "Lead"
+    assert val_summary is not None
+    assert "bbva_2_global_metrics" not in val_bullets
+    assert "exp_bi_2" not in val_bullets
+    assert "exp_bi_3" not in val_bullets
+    assert val_bullets == {
+        "exp_risk_1": (
+            "Automated Risk Testing: Implemented automated SQL and Python analytical controls "
+            "across 150,000 operational records to detect anomalies and internal control gaps."
+        )
+    }
+    assert any("bbva_2_global_metrics" in w and "Topic Lead" in w for w in warns)
+    assert any("exp_bi_2" in w and "prefijo alterado" in w for w in warns)
+    assert any("exp_bi_3" in w and "doble prefijo" in w for w in warns)
+
+    # End-to-end check: Topic Lead bullet falls back to original verified bullet in generated HTML CV
+    advisor = GeminiOfferAdvisor(
+        settings=AISettings(api_key="test-fake-key", model="gemini-3.5-flash-lite", enabled=True),
+        generate_fn=lambda m, s, u: _fake_response(parsed=insights),
+    )
+    res = evaluate_offer_text(
+        _sample_offer_md(company="Santander"),
+        base_dir=isolated_workspace,
+        profile=sample_profile,
+        master_cv_path=cv_path,
+        dry_run=False,
+        use_ai=True,
+        ai_advisor=advisor,
+        export_pdf=False,
+    )
+    assert res.cv_html_path is not None
+    html = res.cv_html_path.read_text(encoding="utf-8")
+    assert "Topic Lead:" not in html
+    assert "<strong>Data Analysis &amp; Global Metrics:</strong>" in html
+    assert "<strong>Automated Risk Testing:</strong>" in html
+
+
+@pytest.mark.parametrize(
+    "bad_title",
+    [
+        "Topic Lead",
+        "Team Lead",
+        "Tech Lead",
+        "Lead",
+        "Senior",
+        "Manager",
+        "Head of",
+        "Director",
+    ],
+)
+def test_guardrail_blocks_unverified_seniority_titles_in_headline_summary_and_bullets(
+    sample_profile: CandidateProfile,
+    sample_master_cv: dict,
+    bad_title: str,
+) -> None:
+    result = score_offer(
+        parse_offer(OfferInput(raw_text=_sample_offer_md(company="Santander"))),
+        sample_profile,
+    )
+    selected = select_verified_achievements_for_offer(result, sample_master_cv)
+    assert any(b["id"] == "exp_risk_1" for b in selected)
+
+    # 1. Headline
+    hl_text = f"{bad_title} Data & Risk Analyst · SQL & Python"
+    val_hl, hl_warns = validate_ai_headline(
+        hl_text,
+        master_cv=sample_master_cv,
+        result=result,
+        profile=sample_profile,
+    )
+    assert val_hl is None
+    assert any("seniority/liderazgo" in w for w in hl_warns)
+
+    # 2. Summary & Bullet
+    insights = OfferAIInsights(
+        semantic_summary=SemanticSummary(executive_summary="Resumen válido."),
+        hitl_hints=[],
+        tailored_cv_summary=(
+            f"{bad_title} analytics profile with hands-on experience in SQL, Python, and Power BI."
+        ),
+        tailored_bullets=[
+            TailoredBullet(
+                achievement_id="exp_risk_1",
+                text=(
+                    f"Automated Risk Testing: Acted as {bad_title} implementing SQL and Python "
+                    "controls across 150,000 operational records to detect internal control gaps."
+                ),
+            )
+        ],
+        interview_prep=InterviewPrep(gap_defenses=[], form_answers=[]),
+    )
+    val_summary, val_bullets, warns = validate_ai_cv_adaptations(
+        insights,
+        master_cv=sample_master_cv,
+        result=result,
+        selected_achievements=selected,
+        profile=sample_profile,
+    )
+    assert val_summary is None
+    assert val_bullets == {}
+    assert sum("seniority/liderazgo" in w for w in warns) >= 2
+
+
+@pytest.mark.parametrize(
+    "meta_label",
+    [
+        "Topic Lead:",
+        "Topic:",
+        "Label:",
+        "Prefix:",
+        "Category:",
+        "Theme:",
+        "Focus Area:",
+        "Focus:",
+    ],
+)
+def test_guardrail_blocks_meta_labels_in_headline_summary_and_bullets(
+    sample_profile: CandidateProfile,
+    sample_master_cv: dict,
+    meta_label: str,
+) -> None:
+    result = score_offer(
+        parse_offer(OfferInput(raw_text=_sample_offer_md(company="Santander"))),
+        sample_profile,
+    )
+    selected = select_verified_achievements_for_offer(result, sample_master_cv)
+    assert any(b["id"] == "exp_risk_1" for b in selected)
+
+    val_hl, hl_warns = validate_ai_headline(
+        f"{meta_label} Data & Risk Analyst · SQL & Python",
+        master_cv=sample_master_cv,
+        result=result,
+        profile=sample_profile,
+    )
+    assert val_hl is None
+    assert any("etiquetas meta prohibidas" in w for w in hl_warns)
+
+    insights = OfferAIInsights(
+        semantic_summary=SemanticSummary(executive_summary="Resumen válido."),
+        hitl_hints=[],
+        tailored_cv_summary=(
+            f"{meta_label} Junior data analyst with experience in SQL, Python, and Power BI."
+        ),
+        tailored_bullets=[
+            TailoredBullet(
+                achievement_id="exp_risk_1",
+                text=(
+                    f"{meta_label} Automated Risk Testing: Implemented automated SQL and Python "
+                    "controls across 150,000 operational records to detect internal control gaps."
+                ),
+            )
+        ],
+        interview_prep=InterviewPrep(gap_defenses=[], form_answers=[]),
+    )
+    val_summary, val_bullets, warns = validate_ai_cv_adaptations(
+        insights,
+        master_cv=sample_master_cv,
+        result=result,
+        selected_achievements=selected,
+        profile=sample_profile,
+    )
+    assert val_summary is None
+    assert val_bullets == {}
+    assert sum("etiquetas meta prohibidas" in w for w in warns) >= 2

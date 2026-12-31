@@ -887,3 +887,78 @@ modality: Hybrid
     assert len(built.selected_project_bullets) <= 2
     assert 'name="career-ops-density"' in built.html_content
     assert built.total_chars <= budget.max_total_chars
+
+
+def test_cv_builder_blocks_meta_labels_and_duplicate_prefixes_in_overrides_and_html_render(
+    sample_profile: CandidateProfile,
+    sample_master_cv: dict,
+) -> None:
+    raw = """---
+title: Junior Data & BI Analyst
+company: Santander
+location: Madrid
+modality: Hybrid
+---
+0-2 years in Madrid hybrid. SQL, Python, Power BI, Excel, ETL, and reporting.
+"""
+    result = score_offer(parse_offer(OfferInput(raw_text=raw)), sample_profile)
+    built = build_tailored_cv(
+        result,
+        sample_master_cv,
+        headline_override="Topic Lead: Data & BI Analyst · SQL & Python",
+        summary_override="Focus Area: Junior analyst skilled in SQL, Python, and Power BI.",
+        bullet_overrides={
+            "exp_bi_1": (
+                "Topic Lead: Executive BI Dashboards: Designed 6 Power BI dashboards (DAX) "
+                "reducing preparation time by 65%."
+            ),
+            "exp_bi_2": (
+                "SQL & Python Consolidation: Data Pipelines: Built SQL and Python scripts to "
+                "consolidate 12 daily sources, cutting incidents by 40%."
+            ),
+            "exp_bi_3": (
+                "Changed Prefix: Automated monthly operational reporting with Excel and Power "
+                "Automate, saving 8 hours per week."
+            ),
+        },
+    )
+    assert built is not None
+    html = built.html_content
+
+    # All unsafe overrides were rejected in favor of verified deterministic text
+    assert "Topic Lead:" not in html
+    assert "Focus Area:" not in html
+    assert "Data Pipelines:" not in html
+    assert "Changed Prefix:" not in html
+    assert "<strong>Executive BI Dashboards:</strong>" in html
+    assert "<strong>SQL &amp; Python Consolidation:</strong>" in html
+
+    # Direct render_ats_html defense-in-depth also strips literal meta-labels and double prefixes
+    direct_html = render_ats_html(
+        sample_master_cv,
+        offer_id="defense-in-depth",
+        headline="Data & BI Analyst",
+        summary="Analytical graduate.",
+        selected_experiences=[
+            {
+                "id": "exp_1",
+                "role": "Data Analyst Intern",
+                "company": "Acme Corp",
+                "period": "2026 – Present",
+                "bullets": [
+                    {
+                        "id": "b1",
+                        "text": "Topic Lead: Data Analysis & Global Metrics: Built global training database.",
+                    },
+                    {
+                        "id": "b2",
+                        "text": "Risk Audit: Risk Audit: Executed control reviews.",
+                    },
+                ],
+            }
+        ],
+        selected_projects=[],
+    )
+    assert "Topic Lead:" not in direct_html
+    assert "<li><strong>Data Analysis &amp; Global Metrics:</strong> Built global training database.</li>" in direct_html
+    assert "<li><strong>Risk Audit:</strong> Executed control reviews.</li>" in direct_html
